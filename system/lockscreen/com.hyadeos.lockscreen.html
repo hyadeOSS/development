@@ -622,7 +622,7 @@ async function attemptUnlock() {
     document.body.classList.add('unlocking');
     lockLeave().then(() => {
       passwordInput.value = '';
-      window.location.href = '/desktop/com.hyadeos.desktop.html';
+      window.location.href = '/desktop/com.hyadeos.usrland.html';
     });
   } catch (error) {
     loginStatus.textContent = hyadeOSI18n.t('login.unreachable', 'Unable to reach hyadeOS. Please try again.');
@@ -799,7 +799,7 @@ closePopup.addEventListener('click', () => {
 });
 
 redirectPopup.addEventListener('click', () => {
-  window.location.href = '/desktop/fallback/com.hyadeos.desktop.html';
+  window.location.href = '/desktop/fallback/com.hyadeos.usrland.html';
 });
 
 fetch("/desktop/assets/wallpaper.user.png", { method: "HEAD" })

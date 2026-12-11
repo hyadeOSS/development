@@ -95,9 +95,9 @@
 
     /* macOS Panel Groups - Full Width Edge-to-Edge */
     .list-group { 
-      background: rgba(255, 255, 255, 0.06); 
-      border: 1px solid rgba(255, 255, 255, 0.1); 
-      border-radius: 10px; 
+      background: rgba(30, 30, 30, 0.55); 
+      border: 0; 
+      border-radius: 12px; 
       overflow: hidden;
       box-shadow: 0 4px 12px rgba(0,0,0,0.1);
     }
@@ -353,6 +353,8 @@
 document.getElementById('verifyText').innerText = hyadeOSI18n.t("settings.you.code-sent-generic", "We sent a 6-digit code to your email.");
 document.getElementById('resendBtn').innerText = hyadeOSI18n.t("settings.you.resend", "Resend code");
 let currentEmail = '';
+let customDeviceName = null; // Settings > About > Device name; otherwise "{name}'s PC"
+const deviceLabel = name => customDeviceName || hyadeOSI18n.t("settings.you.device-name", "{name}'s PC", { name });
 let resendTimer = null;
 
 async function readJson(res) {
@@ -469,10 +471,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const cfg = await resp.json();
 
+    customDeviceName = cfg.deviceName || null;
+    if (customDeviceName) document.getElementById('deviceName').innerText = customDeviceName;
     if (cfg.username) {
       document.getElementById('username').value = cfg.username;
       document.getElementById('displayName').innerText = cfg.username;
-      document.getElementById('deviceName').innerText = hyadeOSI18n.t("settings.you.device-name", "{name}'s PC", { name: cfg.username });
+      document.getElementById('deviceName').innerText = deviceLabel(cfg.username);
     }
     if (cfg.email) {
       document.getElementById('email').value = cfg.email;
@@ -621,7 +625,7 @@ async function saveSettings() {
     const data = await readJson(response);
     if (data.success) {
       document.getElementById('displayName').innerText = username;
-      document.getElementById('deviceName').innerText = hyadeOSI18n.t("settings.you.device-name", "{name}'s PC", { name: username });
+      document.getElementById('deviceName').innerText = deviceLabel(username);
       document.getElementById('displayEmail').innerText = email;
       if (emailChanged) {
         renderVerified(email, false);

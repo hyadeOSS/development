@@ -1,0 +1,8 @@
+{
+  "id": "chamomile",
+  "name": "Chamomile module loader",
+  "author": "mariowstech",
+  "version": "1.0.0",
+  "description": "Module used for chamomile builds (Generic systems) to load any module.\nYou can load other OEMs modules (that don’t have their own module loader) in any generic system. Can’t be removed nor installed on other builds.",
+  "main": "chamomile.js"
+}

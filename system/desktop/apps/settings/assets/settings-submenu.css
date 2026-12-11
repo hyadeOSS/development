@@ -1,6 +1,6 @@
 :root {
   --settings-accent: var(--sys-accent);
-  --settings-surface: rgba(255, 255, 255, 0.06);
+  --settings-surface: rgba(30, 30, 30, 0.55);
   --settings-border: rgba(255, 255, 255, 0.1);
   --settings-divider: rgba(255, 255, 255, 0.05);
   --settings-muted: rgba(255, 255, 255, 0.5);

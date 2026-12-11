@@ -4,6 +4,7 @@
   <script src="/desktop/assets/i18n-data.js"></script>
   <script src="/desktop/assets/i18n.js"></script>
   <script src="/desktop/assets/accent.js"></script>
+  <script src="/desktop/assets/hyadeos-dialogs.js"></script>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title data-i18n="settings.about.title">About hyadeOS</title>
@@ -22,6 +23,11 @@
       background: transparent;
       -webkit-font-smoothing: antialiased;
     }
+    /* With the legal rows the page can be taller than Settings: the body scrolls (scrollbar hidden).
+       Nothing may shrink to fit, or the boxes get squashed and their rows spill past their outlines. */
+    body { overflow-y: auto !important; }
+    .container { max-height: none !important; }
+    body > *, .container > * { flex-shrink: 0; }
 
     body {
       font-family: 'Poppins', sans-serif;
@@ -29,7 +35,7 @@
       display: flex;
       flex-direction: column;
       box-sizing: border-box;
-      padding: 10px 20px !important;
+      padding: 50px 60px !important; /* Settings shows About edge to edge: this is its usual 40px inset plus 10px 20px */
     }
 
     .container {
@@ -54,6 +60,107 @@
       height: auto;
       display: block;
     }
+
+    /* Easter egg: hold the logo for fireworks, then 22.webp for a few seconds. */
+    .brand-header { position: relative; }
+    .brand-header #brandLogo {
+      cursor: pointer;
+      -webkit-user-drag: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+      transition: transform 0.7s ease, opacity 0.3s ease;
+    }
+    /* Hero like the HyperOS About screen: a big, soft, slowly spinning light in the brand colours
+       (branding.png: #be02fe -> #ae5bff -> #a0a6ff) behind the white logo and the version. */
+    .brand-header {
+      flex-direction: column;
+      gap: 14px;
+      margin: -50px -60px 10px;
+      padding: 110px 60px 70px;
+      overflow: hidden;
+    }
+    .brand-backdrop {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+      -webkit-mask-image: linear-gradient(to bottom, #000 40%, transparent);
+      mask-image: linear-gradient(to bottom, #000 40%, transparent);
+      transition: opacity 0.4s ease;
+    }
+    .brand-glow {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: max(140%, 640px);
+      aspect-ratio: 1;
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      filter: blur(70px);
+      opacity: 0.6;
+      background: conic-gradient(from 0deg,
+        #be02fe, #1d1f6e 17%, #a0a6ff 34%, #241a6c 51%, #ae5bff 68%, #17154d 84%, #be02fe);
+      animation: brandSpin 28s linear infinite;
+      will-change: transform; /* spins on the GPU; the blur is drawn once */
+    }
+    .brand-header.offscreen .brand-glow { animation-play-state: paused; }
+    @keyframes brandSpin {
+      to { transform: translate(-50%, -50%) rotate(360deg); }
+    }
+    @media (prefers-reduced-motion: reduce) { .brand-glow { animation: none; } }
+    html.a11y-motion .brand-glow { animation: none; }
+    .brand-header #brandLogo { position: relative; z-index: 1; }
+    .brand-version {
+      position: relative;
+      z-index: 1;
+      font-size: 15px;
+      color: rgba(255, 255, 255, 0.7);
+      letter-spacing: 0.02em;
+      user-select: text;
+    }
+    /* The light dims while the easter egg plays. */
+    .brand-header:has(#brandLogo.hidden-logo) .brand-backdrop { opacity: 0.35; }
+    .brand-header #brandLogo.holding { transform: scale(0.92); }
+    .brand-header #brandLogo.hidden-logo { opacity: 0; }
+    .brand-header #brandEgg {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 150px;
+      height: 150px;
+      max-width: none;
+      transform: translate(-50%, -50%) scale(0.6);
+      opacity: 0;
+      pointer-events: none;
+      transition: transform 0.3s ease, opacity 0.3s ease;
+    }
+    .brand-header #brandEgg.shown {
+      opacity: 1;
+      transform: translate(-50%, -50%) scale(1);
+    }
+    #fireworks {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    .info-box.link-list { padding: 6px; }
+    .link-row { display: flex; align-items: center; gap: 14px; padding: 10px 12px; border-radius: 9px; color: #fff; text-decoration: none; transition: background .15s; }
+    .link-row:hover { background: rgba(255, 255, 255, 0.07); }
+    .link-row + .link-row { box-shadow: 0 -1px 0 rgba(255, 255, 255, 0.05); }
+    .link-icon { display: flex; width: 28px; height: 28px; flex: 0 0 28px; align-items: center; justify-content: center; color: rgba(255, 255, 255, 0.85); }
+    .link-icon .material-symbols-outlined { font-size: 22px; }
+    .link-text { display: flex; flex: 1; min-width: 0; flex-direction: column; }
+    .link-title { font-size: 14px; font-weight: 500; }
+    .link-sub { font-size: 12px; color: rgba(255, 255, 255, 0.5); }
+    .link-status { font-size: 19px !important; }
+    .link-status[hidden] { display: none !important; }
+    .link-status.pending { color: #ff9f0a; }
+    .link-status.done { color: #30d158; }
+    .link-arrow { font-size: 20px !important; color: rgba(255, 255, 255, 0.45); }
 
     .info-box {
       background: rgba(30, 30, 30, 0.55);
@@ -109,6 +216,14 @@
       font-weight: 400;
     }
 
+    /* Device name: the one row you can change. */
+    .info-row.editable { cursor: pointer; margin: 0 -10px; padding-left: 10px; padding-right: 10px; border-radius: 8px; transition: background .15s; }
+    .info-row.editable:hover, .info-row.editable:focus-visible { background: rgba(255, 255, 255, 0.07); outline: none; }
+    .info-row .value.device { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    #deviceName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
+    .info-row .edit-icon { font-size: 16px; color: rgba(255, 255, 255, 0.45); }
+    .info-row:not(.editable) .edit-icon { display: none; }
+
     /* Killer delle scrollbar */
     ::-webkit-scrollbar {
       display: none !important;
@@ -122,17 +237,24 @@
 <div class="container">
 
   <div class="brand-header">
-    <img src="branding.png" alt="hyadeOS">
+    <div class="brand-backdrop" aria-hidden="true"><div class="brand-glow"></div></div>
+    <img src="logo.png" alt="hyadeOS" id="brandLogo" draggable="false">
+    <img src="22.webp" alt="" id="brandEgg" aria-hidden="true">
+    <div class="brand-version" id="heroVersion"></div>
   </div>
 
   <div class="info-box">
+    <div class="info-row editable" id="deviceRow" role="button" tabindex="0" title="Rename this computer" data-i18n-title="settings.about.rename">
+      <span class="label" data-i18n="settings.about.device-name">Device name:</span>
+      <span class="value device"><span id="deviceName">hyadeOS PC</span><span class="material-symbols-outlined edit-icon" aria-hidden="true">edit</span></span>
+    </div>
     <div class="info-row">
       <span class="label" data-i18n="settings.about.version">System version:</span>
       <span class="value" id="systemVersion">1.3.0</span>
     </div>
     <div class="info-row">
       <span class="label" data-i18n="settings.about.kernel">Kernel:</span>
-      <span class="value" id="kernelName">1.0-wuhuaguo-mst (node)</span>
+      <span class="value" id="kernelName">3.12-std (node)</span>
     </div>
     <div class="info-row">
       <span class="label" data-i18n="settings.about.engine">Engine:</span>
@@ -144,13 +266,42 @@
     </div>
   </div>
 
-  <div class="info-box">
-    <div class="title" data-i18n="settings.about.credits">Credits</div>
-    <div class="content">
-      <strong data-i18n="settings.about.main-owner">main owner:</strong> mariowstech<br>
-      <strong data-i18n="settings.about.developers">developers:</strong> kianish, davidjone16, ertyplax<br>
-      <strong data-i18n="settings.about.contributors">contributors:</strong> kevadesu
-    </div>
+  <!-- Where the credits used to be: Activation (with its status next to the arrow) and the rolling Credits. -->
+  <div class="info-box link-list">
+    <a class="link-row" href="activation.html">
+      <span class="link-icon"><span class="material-symbols-outlined">key</span></span>
+      <span class="link-text">
+        <span class="link-title" data-i18n="settings.about.activation">Activation</span>
+        <span class="link-sub" data-i18n="settings.about.activation-sub">Bind your email to this device</span>
+      </span>
+      <span class="material-symbols-outlined link-status" id="activationStatus" hidden></span>
+      <span class="material-symbols-outlined link-arrow">chevron_right</span>
+    </a>
+    <a class="link-row" href="credits.html">
+      <span class="link-icon"><span class="material-symbols-outlined">movie</span></span>
+      <span class="link-text">
+        <span class="link-title" data-i18n="settings.about.credits">Credits</span>
+        <span class="link-sub" data-i18n="settings.about.credits-sub">The people behind hyadeOS</span>
+      </span>
+      <span class="material-symbols-outlined link-arrow">chevron_right</span>
+    </a>
+    <!-- The legal documents live in /desktop/legal/ (shared with setup); ?embed=settings gives them About's back header. -->
+    <a class="link-row" href="/desktop/legal/index.html?embed=settings">
+      <span class="link-icon"><span class="material-symbols-outlined">gavel</span></span>
+      <span class="link-text">
+        <span class="link-title" data-i18n="settings.about.legal">Legal &amp; privacy</span>
+        <span class="link-sub" data-i18n="settings.about.legal-sub">License, terms of use, privacy</span>
+      </span>
+      <span class="material-symbols-outlined link-arrow">chevron_right</span>
+    </a>
+    <a class="link-row" href="/desktop/legal/safety.html?embed=settings">
+      <span class="link-icon"><span class="material-symbols-outlined">health_and_safety</span></span>
+      <span class="link-text">
+        <span class="link-title" data-i18n="settings.about.health">Health &amp; safety</span>
+        <span class="link-sub" data-i18n="settings.about.health-sub">Your health, device care and cooling</span>
+      </span>
+      <span class="material-symbols-outlined link-arrow">chevron_right</span>
+    </a>
   </div>
 
 </div>
@@ -177,13 +328,190 @@
       const res = await fetch('/api/system/about', { cache: 'no-store' });
       if (!res.ok) return;
       const info = await res.json();
-      if (info.version) document.getElementById('systemVersion').textContent = info.version;
+      if (info.version) document.getElementById('systemVersion').textContent = document.getElementById('heroVersion').textContent = info.version;
       if (info.kernel) document.getElementById('kernelName').textContent = info.kernel;
       if (info.engine) document.getElementById('engineName').textContent = info.engine;
       const built = formatBuildDate(info.buildDate);
       if (built) document.getElementById('buildDate').textContent = built;
     } catch (err) {
       // Older kernel or no connection: keep the values from the markup.
+    }
+  })();
+
+  // The spinning light costs GPU time: pause it while it can't be seen (window minimised or hidden, page scrolled).
+  if ('IntersectionObserver' in window) {
+    const hero = document.querySelector('.brand-header');
+    new IntersectionObserver(([entry]) => hero.classList.toggle('offscreen', !entry.isIntersecting)).observe(hero);
+  }
+
+  // Device name: shown in Settings > You and, as a hostname, in the terminal prompt.
+  (() => {
+    const row = document.getElementById('deviceRow');
+    const label = document.getElementById('deviceName');
+    let custom = null;
+    let fallback = hyadeOSI18n.t('settings.you.default-device', 'hyadeOS PC');
+    const show = () => { label.textContent = custom || fallback; };
+    const lock = () => { row.classList.remove('editable'); row.removeAttribute('role'); row.removeAttribute('tabindex'); row.removeAttribute('title'); };
+    fetch('/get-settings', { cache: 'no-store' }).then(r => r.json()).then(cfg => {
+      custom = cfg.deviceName || null;
+      if (cfg.username) fallback = hyadeOSI18n.t('settings.you.device-name', "{name}'s PC", { name: cfg.username });
+      if (cfg.currentUser && cfg.currentUser.owner === false) lock(); // only the owner renames the computer
+      show();
+    }).catch(() => {});
+
+    async function rename() {
+      if (!row.classList.contains('editable')) return;
+      const next = await mDialog.prompt(hyadeOSI18n.t('settings.about.rename-prompt', 'New name for this computer. Leave it empty to use the default.'),
+        { title: hyadeOSI18n.t('settings.about.rename', 'Rename this computer'), defaultValue: custom || '' });
+      if (next === null) return;
+      const clean = next.replace(/\s+/g, ' ').trim();
+      try {
+        const res = await fetch('/save-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceName: clean }) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) throw new Error(data.error || res.status);
+        custom = clean || null;
+        show();
+      } catch (err) {
+        mDialog.alert(hyadeOSI18n.t('settings.about.rename-failed', 'The name must be 1-40 characters.'));
+      }
+    }
+    row.addEventListener('click', rename);
+    row.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); rename(); } });
+  })();
+
+  // Activation status next to its arrow: orange info until an email is bound, then a green check.
+  (async () => {
+    try {
+      const data = await (await fetch('/api/activation', { cache: 'no-store' })).json();
+      if (!data.success) return;
+      const icon = document.getElementById('activationStatus');
+      icon.textContent = data.activated ? 'check_circle' : 'info';
+      icon.className = 'material-symbols-outlined link-status ' + (data.activated ? 'done' : 'pending');
+      icon.title = data.activated ? hyadeOSI18n.t("settings.activation.activated", "hyadeOS is activated") : hyadeOSI18n.t("settings.activation.not-activated", "hyadeOS is not activated");
+      icon.hidden = false;
+    } catch (e) { /* offline or older kernel: no status icon */ }
+  })();
+
+  // Easter egg: hold the logo -> fireworks explode and fade -> 22.webp for 4 s -> back to the logo.
+  (() => {
+    const logo = document.getElementById('brandLogo');
+    const egg = document.getElementById('brandEgg');
+    const HOLD_MS = 700;
+    const EGG_MS = 4050; // one full spin of 22.webp (150 frames x 27 ms)
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let holdTimer = null;
+    let running = false;
+
+    const cancelHold = () => {
+      clearTimeout(holdTimer);
+      holdTimer = null;
+      logo.classList.remove('holding');
+    };
+
+    logo.addEventListener('pointerdown', e => {
+      if (running || e.button > 0) return;
+      logo.classList.add('holding');
+      holdTimer = setTimeout(() => { cancelHold(); start(); }, HOLD_MS);
+    });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(t => logo.addEventListener(t, cancelHold));
+    logo.addEventListener('contextmenu', e => e.preventDefault());
+
+    async function start() {
+      running = true;
+      if (!reduceMotion) await fireworks(logo.getBoundingClientRect());
+      logo.classList.add('hidden-logo');
+      egg.src = '22.webp?t=' + Date.now(); // restart the animation from its first frame
+      egg.classList.add('shown');
+      await new Promise(r => setTimeout(r, EGG_MS));
+      egg.classList.remove('shown');
+      logo.classList.remove('hidden-logo');
+      await new Promise(r => setTimeout(r, 300));
+      running = false;
+    }
+
+    // Rockets rise from the bottom, burst around the logo, and the canvas is removed once every spark has faded.
+    function fireworks(around) {
+      return new Promise(resolve => {
+        const canvas = document.createElement('canvas');
+        canvas.id = 'fireworks';
+        document.body.appendChild(canvas);
+        const ctx = canvas.getContext('2d');
+        const dpr = window.devicePixelRatio || 1;
+        const W = window.innerWidth, H = window.innerHeight;
+        canvas.width = W * dpr;
+        canvas.height = H * dpr;
+        ctx.scale(dpr, dpr);
+
+        const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+        const palette = ['#ff453a', '#ffd60a', '#30d158', '#64d2ff', '#bf5af2', '#ff9f0a', '#ffffff'];
+        if (accent) palette.push(accent);
+        const pick = a => a[Math.floor(Math.random() * a.length)];
+
+        const cx = around.left + around.width / 2;
+        const cy = around.top + around.height / 2;
+        const rockets = [];
+        const sparks = [];
+        const COUNT = 6;
+        for (let i = 0; i < COUNT; i++) {
+          const tx = cx + (Math.random() - 0.5) * Math.max(around.width * 1.4, 220);
+          const ty = Math.max(30, cy + (Math.random() - 0.5) * 120);
+          rockets.push({ x: tx + (Math.random() - 0.5) * 80, y: H + 10, tx, ty, delay: i * 180, color: pick(palette), trail: [] });
+        }
+
+        const start = performance.now();
+        let last = start;
+        function frame(now) {
+          const dt = Math.min(32, now - last) / 16.67;
+          last = now;
+          ctx.clearRect(0, 0, W, H);
+          ctx.globalCompositeOperation = 'lighter';
+
+          for (let i = rockets.length - 1; i >= 0; i--) {
+            const r = rockets[i];
+            if (now - start < r.delay) continue;
+            r.trail.push({ x: r.x, y: r.y });
+            if (r.trail.length > 8) r.trail.shift();
+            r.x += (r.tx - r.x) * 0.08 * dt;
+            r.y += (r.ty - r.y) * 0.08 * dt;
+            ctx.strokeStyle = r.color;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            r.trail.forEach((p, j) => (j ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+            ctx.lineTo(r.x, r.y);
+            ctx.stroke();
+            if (Math.abs(r.y - r.ty) < 6) {
+              const n = 55 + Math.floor(Math.random() * 25);
+              const second = pick(palette);
+              for (let k = 0; k < n; k++) {
+                const a = (k / n) * Math.PI * 2 + Math.random() * 0.2;
+                const speed = 1.5 + Math.random() * 3.2;
+                sparks.push({ x: r.x, y: r.y, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed, life: 1, decay: 0.012 + Math.random() * 0.012, color: Math.random() < 0.7 ? r.color : second });
+              }
+              rockets.splice(i, 1);
+            }
+          }
+
+          for (let i = sparks.length - 1; i >= 0; i--) {
+            const s = sparks[i];
+            s.vx *= 0.97;
+            s.vy = s.vy * 0.97 + 0.06 * dt; // gravity
+            s.x += s.vx * dt;
+            s.y += s.vy * dt;
+            s.life -= s.decay * dt;
+            if (s.life <= 0) { sparks.splice(i, 1); continue; }
+            ctx.globalAlpha = s.life;
+            ctx.fillStyle = s.color;
+            ctx.beginPath();
+            ctx.arc(s.x, s.y, 1.2 + s.life * 1.6, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+
+          if (rockets.length || sparks.length) requestAnimationFrame(frame);
+          else { canvas.remove(); resolve(); }
+        }
+        requestAnimationFrame(frame);
+      });
     }
   })();
 </script>

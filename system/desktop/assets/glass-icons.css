@@ -1,0 +1,62 @@
+/* hyadeOS liquid-glass app icons, forced on every app (built-in or from the Store), like
+   HyperOS does: each icon sits in one squircle tile with a thin glass rim over it.
+   - Standard icons (a squircle filling ~87% of the image, like the built-in ones) are scaled
+     so the shape fills the tile exactly; the rim then sits on the icon's own edge.
+   - Anything else (a transparent logo, a square picture, an emoji) is cut to the same shape,
+     on a frosted glass plate, so every app looks like it belongs.
+   Used by: the desktop (renderOsIcon wraps every app icon in .glass-icon), the Store's app
+   tiles and Settings > Apps. Size comes from the icon inside, so existing layouts keep theirs.
+   Whoever draws an image icon sets --icon: url("…") on the tile, so the rim takes its colour. */
+.glass-icon {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  flex-shrink: 0; vertical-align: middle; overflow: hidden; isolation: isolate;
+  border-radius: 23%; corner-shape: squircle;
+  background:
+    radial-gradient(130% 90% at 30% 0%, rgba(255, 255, 255, 0.30), transparent 60%),
+    linear-gradient(160deg, rgba(150, 170, 200, 0.34), rgba(60, 70, 90, 0.42));
+}
+/* 64/56: a standard icon's shape fills the tile. `scale`, not transform, so press effects
+   that set transform on the image still work. */
+.glass-icon > img { scale: 1.145; }
+.glass-icon.is-symbol > * { scale: 0.74; }
+/* Built-in icons are drawn edge to edge (assets/icons/*.svg, cropped to their shape): the tile
+   takes their exact corners (13/56 of the size, round) and nothing is enlarged, so the rim
+   sits right on the icon's own edge. */
+.glass-icon.is-full, .glass-icon.is-full::before, .glass-icon.is-full::after { border-radius: 23.2%; corner-shape: round; }
+.glass-icon.is-full > img { scale: 1; }
+.glass-icon.is-full::after { background-size: 100% 100%, 100% 100%; }
+
+/* The rim: a thin, even edge in a lighter shade of the icon's own colour, all the way round
+   (a dark icon gets a soft grey edge, a blue one a lighter blue). Its fill is the icon itself
+   (--icon, set by whoever draws the icon), placed exactly under it and lightened by mixing in
+   white (so even black lightens), then cut to a ring. Without --icon (emoji icons) the edge is
+   clear glass. */
+.glass-icon::after {
+  content: ''; position: absolute; inset: 0; z-index: 2; pointer-events: none;
+  border-radius: inherit; corner-shape: squircle;
+  padding: max(1px, 1.3%);
+  background:
+    linear-gradient(rgba(255, 255, 255, 0.4), rgba(255, 255, 255, 0.4)),
+    var(--icon, linear-gradient(rgba(255, 255, 255, 0.25), rgba(255, 255, 255, 0.25))) center / 114.5% 114.5% no-repeat;
+  filter: saturate(1.25) blur(0.3px);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+/* The glass body: a soft sheen across the top and a little depth at the bottom edge. */
+.glass-icon::before {
+  content: ''; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+  border-radius: inherit; corner-shape: squircle;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0) 42%);
+  box-shadow: inset 0 -1px 2px rgba(0, 0, 0, 0.22);
+}
+/* In the dock (taskbar and tablet mode) icons go without the rim: they are small and sit on
+   glass already. The tile, its shape and its sheen stay. */
+.dock-icon .glass-icon::after, #tabletDock .glass-icon::after { content: none; }
+/* Pressing a dock icon shrinks the whole tile, not the picture inside it (which would show the
+   plate around it). */
+.dock-icon .glass-icon { transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1); }
+.dock-icon:active .glass-icon { transform: scale(0.9); }
+.dock-icon:active .glass-icon > img, .dock-icon:active .glass-icon .menu-icon-symbol { transform: none; }
+/* No sheen in the reduced-transparency style of power saver / performance. */
+body.lab-performance .glass-icon::before { background: none; }

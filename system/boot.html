@@ -32,6 +32,35 @@
     .boot-log::before { color: #7de0a3; content: "[  OK  ] "; }
     .boot-log.error { color: #ffb4ab; }
     .boot-log.error::before { color: #ff6b6b; content: "[ FAIL ] "; }
+    /* Installing an update (boot.html?update=1): a progress bar under the logo, then "Rebooting…". */
+    #install { display: none; position: absolute; left: 50%; top: auto; bottom: max(64px, 9vh); width: min(240px, 60vw); transform: translateX(-50%); }
+    body.updating #install { display: block; animation: logoAppear .8s cubic-bezier(.2,.8,.2,1) .15s both; }
+    .ins-track { height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .2); overflow: hidden; transition: opacity .35s ease; }
+    .ins-fill { width: 0; height: 100%; border-radius: inherit; background: #f5f6fa; transition: width .7s cubic-bezier(.3, .7, .3, 1); }
+    .ins-text { margin-top: 14px; min-height: 1.4em; color: rgba(245, 246, 250, .6); font-size: 12.5px; transition: opacity .25s ease; }
+    #install.rebooting .ins-track { opacity: 0; }
+    #install.rebooting .ins-text { margin-top: -12px; color: #f5f6fa; font-size: 14px; }
+    #install.failed .ins-text { color: #ffb4ab; }
+    /* Emergency mode: hold Alt for 3 s while booting. Everything here is in this local page, so
+       it works even when the kernel (server) cannot be reached. */
+    #emHint { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); color: rgba(245,246,250,.6); font-size: 12px; opacity: 0; transition: opacity .3s; }
+    #emHint.on { opacity: 1; }
+    #emergency { position: fixed; inset: 0; z-index: 10; display: none; overflow: auto; background: #000; color: #f5f6fa; }
+    #emergency.open { display: block; }
+    .em-page { max-width: 620px; margin: 0 auto; padding: 44px 22px 30px; }
+    .em-page h1 { margin: 0 0 4px; font-size: 26px; font-weight: 600; }
+    .em-page .em-lead { margin: 0 0 20px; color: rgba(245,246,250,.55); font-size: 13px; }
+    .em-info { margin-bottom: 18px; padding: 12px 16px; border-radius: 12px; background: rgba(30,30,30,.7); font: 12px/1.7 Consolas, "Cascadia Mono", monospace; color: rgba(245,246,250,.8); }
+    .em-info b { color: #fff; font-weight: 600; } .em-ok { color: #7de0a3; } .em-bad { color: #ff8a80; }
+    .em-list { overflow: hidden; border-radius: 12px; background: rgba(30,30,30,.7); }
+    .em-item { display: flex; width: 100%; align-items: center; gap: 14px; padding: 13px 16px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+    .em-item + .em-item { box-shadow: 0 -1px 0 rgba(255,255,255,.06); }
+    .em-item:hover:not(:disabled), .em-item:focus-visible { background: rgba(255,255,255,.07); outline: none; }
+    .em-item:disabled { opacity: .4; cursor: default; }
+    .em-badge { display: flex; flex: 0 0 28px; width: 28px; height: 28px; align-items: center; justify-content: center; border-radius: 6px; font-size: 15px; color: #fff; }
+    .em-title { font-size: 14px; font-weight: 500; } .em-sub { margin-top: 2px; font-size: 12px; color: rgba(245,246,250,.55); }
+    .em-foot { margin-top: 16px; text-align: center; font-size: 11px; color: rgba(245,246,250,.35); }
+    body.emergency #bootLogs { z-index: 11; pointer-events: none; }
     @keyframes logoAppear { from { opacity: 0; translate: 0 8px; scale: .96; } to { opacity: 1; translate: 0 0; scale: 1; } }
     @media (prefers-reduced-motion: reduce) {
       #bootLogo { animation: none; }
@@ -43,7 +72,18 @@
     <img id="bootLogo" src="/desktop/assets/icons/stars.png">
     <p id="status"></p>
     <div id="bootLogs" aria-hidden="true"></div>
+    <div id="install"><div class="ins-track"><div class="ins-fill"></div></div><div class="ins-text"></div></div>
   </main>
+  <div id="emHint">Keep holding Alt for emergency mode…</div>
+  <section id="emergency" aria-label="Emergency mode">
+    <div class="em-page">
+      <h1>Emergency mode</h1>
+      <p class="em-lead">Booting is paused. Everything here works even if hyadeOS cannot reach its kernel. Esc closes it.</p>
+      <div class="em-info" id="emInfo"></div>
+      <div class="em-list" id="emList"></div>
+      <div class="em-foot">Hold Alt for 3 seconds while booting to come back here.</div>
+    </div>
+  </section>
   <script>
     const statusLabel = document.getElementById('status');
     const bootLogo = document.getElementById('bootLogo');
@@ -105,6 +145,114 @@
       }
     }
 
+    // ── Boot mode and emergency mode ──
+    // ?mode=recovery (Settings > General > Recovery, through the launcher): open Recovery, not the desktop.
+    let bootMode = new URLSearchParams(location.search).get('mode') === 'recovery' ? 'recovery' : 'normal';
+    let emergencyOpen = false;
+    async function leaveBoot() {
+      // Boot waits while emergency mode is open, and while Alt is being held for it.
+      while (emergencyOpen || altTimer) await new Promise(r => setTimeout(r, 200));
+      location.replace(bootMode === 'recovery' ? '/recovery/' : '/');
+    }
+    async function kernelReachable() {
+      try {
+        const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 1500);
+        const res = await fetch('/api/system/boot-assets', { cache: 'no-store', signal: ctrl.signal });
+        clearTimeout(timer);
+        return res.ok;
+      } catch (e) { return false; }
+    }
+    const electron = window.hyadeOSElectron || null;
+    const EM_ITEMS = [
+      ['▶', '#28a745', 'Boot normally', 'Close emergency mode and continue starting hyadeOS.', () => { bootMode = 'normal'; closeEmergency(); }],
+      ['⛑', '#e5860a', 'Boot into Recovery', 'Restart, safe mode, modules, system file check, wipe data.', () => { bootMode = 'recovery'; closeEmergency(); }, 'kernel'],
+      ['⚙', '#0060df', 'Kernel repair tools', 'Restart the kernel, roll back the last update, repair, read the logs. Works without the kernel.', () => electron.emergencyRecovery().catch(e => alert(e.message)), 'electron'],
+      ['☰', '#636366', 'Show the boot log', 'What the boot screen is doing, line by line.', () => { verboseBoot = true; bootLogs.style.display = bootLogs.style.display === 'block' ? 'none' : 'block'; }],
+      ['↻', '#5856d6', 'Start over', 'Run the boot screen again from the beginning.', () => location.reload()],
+      ['⏻', '#d70015', 'Power off', 'Shut hyadeOS down.', () => { (electron && electron.shutdown ? electron.shutdown() : Promise.reject()).catch(() => window.close()); }]
+    ];
+    // When the kernel comes up during emergency mode, the launcher asks before moving on to the
+    // served boot page (hyadeOSKernelReady): it waits until emergency mode closes.
+    let kernelUp = false, pendingKernelUrl = null;
+    window.hyadeOSKernelReady = url => {
+      if (!emergencyOpen && !altTimer) return false;
+      kernelUp = true;
+      pendingKernelUrl = url;
+      if (emergencyOpen) renderEmergency();
+      return true;
+    };
+    function continueToKernel() {
+      if (!pendingKernelUrl) return;
+      const next = new URL(pendingKernelUrl);
+      if (bootMode === 'recovery') next.searchParams.set('mode', 'recovery'); else next.searchParams.delete('mode');
+      pendingKernelUrl = null;
+      location.replace(next.href);
+    }
+    async function openEmergency() {
+      if (emergencyOpen) return;
+      emergencyOpen = true;
+      document.body.classList.add('emergency');
+      document.getElementById('emergency').classList.add('open');
+      await renderEmergency();
+    }
+    async function renderEmergency() {
+      const reachable = kernelUp || await kernelReachable();
+      const info = document.getElementById('emInfo');
+      info.innerHTML = '';
+      const line = (label, value, cls) => { const d = document.createElement('div'); const b = document.createElement('b'); b.textContent = label + ': '; const v = document.createElement('span'); v.textContent = value; if (cls) v.className = cls; d.append(b, v); info.append(d); };
+      line('Kernel', reachable ? 'reachable' : 'not reachable', reachable ? 'em-ok' : 'em-bad');
+      line('Network', navigator.onLine ? 'online' : 'offline', navigator.onLine ? 'em-ok' : 'em-bad');
+      line('Launcher', electron ? 'hyadeOS launcher' : 'browser (no launcher tools)');
+      line('Boot mode', bootMode);
+      line('Screen', `${screen.width}×${screen.height} @${devicePixelRatio}x`);
+      line('Time', new Date().toLocaleString());
+      const list = document.getElementById('emList');
+      list.innerHTML = '';
+      for (const [glyph, color, title, sub, run, needs] of EM_ITEMS) {
+        const b = document.createElement('button'); b.className = 'em-item'; b.type = 'button';
+        const badge = document.createElement('span'); badge.className = 'em-badge'; badge.style.background = color; badge.textContent = glyph;
+        const text = document.createElement('span'); const t1 = document.createElement('div'); t1.className = 'em-title'; t1.textContent = title;
+        const t2 = document.createElement('div'); t2.className = 'em-sub';
+        const missing = (needs === 'kernel' && !reachable) ? 'The kernel cannot be reached.' : (needs === 'electron' && !(electron && electron.emergencyRecovery)) ? 'Only in the hyadeOS launcher.' : '';
+        t2.textContent = missing || sub;
+        b.disabled = !!missing;
+        text.append(t1, t2); b.append(badge, text);
+        b.addEventListener('click', run);
+        list.append(b);
+      }
+      const first = list.querySelector('.em-item:not(:disabled)'); if (first) first.focus();
+    }
+    function closeEmergency() {
+      emergencyOpen = false;
+      document.body.classList.remove('emergency');
+      document.getElementById('emergency').classList.remove('open');
+      continueToKernel();
+    }
+    // Hold Alt for 3 seconds.
+    let altTimer = null, hintTimer = null;
+    window.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && emergencyOpen) { closeEmergency(); return; }
+      // F8 opens it at once. Alt counts even as a repeat: it may already be held when this page appears.
+      if (e.key === 'F8' && !emergencyOpen) { e.preventDefault(); openEmergency(); return; }
+      if (e.key !== 'Alt') return;
+      e.preventDefault();
+      altDown();
+    });
+    window.addEventListener('keyup', e => { if (e.key === 'Alt') altUp(); });
+    // Also called by the launcher, which sees Alt even when the page does not (launcher.js).
+    function altDown() {
+      if (altTimer || emergencyOpen) return;
+      hintTimer = setTimeout(() => document.getElementById('emHint').classList.add('on'), 600);
+      altTimer = setTimeout(() => { altTimer = null; document.getElementById('emHint').classList.remove('on'); openEmergency(); }, 3000);
+    }
+    function altUp() {
+      clearTimeout(altTimer); clearTimeout(hintTimer); altTimer = null;
+      document.getElementById('emHint').classList.remove('on');
+      if (!emergencyOpen) continueToKernel();   // let go before 3 s: the kernel was waiting
+    }
+    window.emergencyAltDown = altDown;
+    window.emergencyAltUp = altUp;
+
     async function start() {
       while (true) {
         try {
@@ -158,8 +306,8 @@
               : `Interface images decoded: ${batchLabel} (${batch.length - loadedCount} unavailable)`);
           }
 
-          logBoot('startup complete; opening desktop');
-          location.replace('/');
+          logBoot(bootMode === 'recovery' ? 'startup complete; opening Recovery' : 'startup complete; opening desktop');
+          await leaveBoot();
           return;
         } catch (error) {
           logBoot(`E: boot failed: ${error.message}`, true);
@@ -170,7 +318,31 @@
       }
     }
 
-    start();
+    // Installing an update: the launcher feeds the installer's progress to hyadeOSInstall().
+    if (new URLSearchParams(location.search).get('update') === '1') {
+      document.body.classList.add('updating');
+      bootLogo.src = 'desktop/assets/icons/stars.png';
+      const box = document.getElementById('install');
+      const fill = box.querySelector('.ins-fill'), text = box.querySelector('.ins-text');
+      let shown = 0;
+      text.textContent = 'Preparing to install…';
+      window.hyadeOSInstall = state => {
+        if (state.rebooting) {
+          const reboot = () => {
+            box.classList.add('rebooting');
+            box.classList.toggle('failed', !!state.error);
+            text.textContent = state.error ? 'The update could not be installed. Restarting…' : 'Rebooting…';
+          };
+          // The bar reaches the end before it gives way.
+          if (state.error) reboot(); else { fill.style.width = '100%'; setTimeout(reboot, 700); }
+          return;
+        }
+        if (typeof state.percent === 'number') { shown = Math.max(shown, Math.min(100, state.percent)); fill.style.width = shown + '%'; }
+        text.textContent = state.version ? `Installing hyadeOS ${state.version}…` : 'Installing update…';
+      };
+    } else {
+      start();
+    }
   </script>
 </body>
 </html>

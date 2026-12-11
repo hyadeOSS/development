@@ -396,7 +396,7 @@ function kindOf(item) {
 }
 // Tabs, pins, the clipboard and recent files point into the signed-in account's own home,
 // so they are kept per account (all accounts share this browser's storage).
-const PER_ACCOUNT = new Set(['files-tabs', 'files-pinned', 'files-clipboard', 'hyadeoss_recent_files']); // legacy name, kept so the saved list survives the rename
+const PER_ACCOUNT = new Set(['files-tabs', 'files-pinned', 'files-clipboard', 'hyadeos_recent_files']);
 const storeKey = k => PER_ACCOUNT.has(k) && window.hyadeOSUserKey ? window.hyadeOSUserKey(k) : k;
 const store = {
   get(k, d) { try { const v = JSON.parse(localStorage.getItem(storeKey(k))); return v ?? d; } catch (e) { return d; } },
@@ -883,7 +883,7 @@ function homeHead(label, count) {
 async function loadRecents() {
   const found = new Map();
   const add = item => { const key = item.dir + '\u0000' + item.name; const old = found.get(key); if (!old || (item.mtime || 0) > (old.mtime || 0)) found.set(key, { ...old, ...item, mtime: Math.max(item.mtime || 0, old?.mtime || 0) }); };
-  const opened = store.get('hyadeoss_recent_files', []);
+  const opened = store.get('hyadeos_recent_files', []);
   (Array.isArray(opened) ? opened : []).forEach(f => {
     if (!f || typeof f.path !== 'string' || typeof f.name !== 'string' || !isHome(f.path)) return;
     add({ name: f.name, type: 'file', ext: (f.name.match(/\.[^.]+$/) || [''])[0].toLowerCase(), bytes: -1, mtime: f.at, dir: f.path });

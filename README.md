@@ -57,10 +57,10 @@ The installer needs nothing else: no Git, no Node.js. Your data lives in your Wi
 - **Global search** (Win+S): apps, your files, settings and quick calculations.
 - **Widgets** (Win+W): clock, weather, today's events, notes and what is playing.
 - **Live wallpapers** (MP4, WebM, GIF) and a dynamic island for music, timers and updates.
-- **Accounts.** Several users with their own password and files, a guest account, parental controls and a personal backup.
+- **Accounts.** Several users with their own password and files, standard and administrator accounts, and a personal backup.
 - **App store.** Apps from GitHub, with the permissions they ask for shown before you install, and optional automatic updates.
 - **Built-in apps.** Calculator, Calendar, Explorer, Music, Notes, Pictures, Video player, Terminal, Settings, Store and Help. The Browser app supports multiple tabs, each in its own isolated webview.
-- **Private by default.** The optional anonymous usage count sends only the version and update channel, once a day, and only if you turn it on.
+- **Private by default.** No ads, no analytics, no telemetry: your files and settings stay on your computer. Details in Settings → About → Privacy.
 
 <p align="center">
   <img width="800" alt="Start menu and global search" src="https://github.com/user-attachments/assets/57ae6529-911e-43f7-be37-82ea4e40a62b" />
@@ -121,9 +121,9 @@ Where to get what:
 
 | You want...                      | Go to                                                        |
 |----------------------------------|--------------------------------------------------------------|
-| The installer and stable builds  | [hyadeOS/stable](https://github.com/hyadeOS/stable/releases) |
-| Older versions                   | [hyadeOS/OTA](https://github.com/hyadeOS/OTA)              |
-| The development code (this repo) | [hyadeOS/development](https://github.com/hyadeOS/development) |
+| The installer and stable builds  | [hyadeOSS/stable](https://github.com/hyadeOSS/stable/releases) |
+| Older versions                   | [hyadeOSS/OTA](https://github.com/hyadeOSS/OTA)              |
+| The development code (this repo) | [hyadeOSS/development](https://github.com/hyadeOSS/development) |
 
 > ⚠️ **This repository is the main development repo.** It holds the code we work on before compressing it into stable images. It is **not** meant to be used as your main system and is **not** ready for production. If you just want to use hyadeOS, use the installer above.
 
@@ -134,7 +134,7 @@ Where to get what:
 Requires Node.js 22.12 or newer.
 
 ```
-git clone https://github.com/hyadeOS/development
+git clone https://github.com/hyadeOSS/development
 cd development
 npm install
 npm run start-hidden.vbs
@@ -165,7 +165,7 @@ Verbose mode stays enabled across restarts until disabled with `npm run boot:qui
 
 ## Build apps for hyadeOS
 
-hyadeOS apps are web pages in a GitHub repository. The SDK gives them notifications, files (with the user's permission), the system theme and more. See the developer guide in the [hyadeOS organisation](https://github.com/hyadeOS).
+hyadeOS apps are web pages in a GitHub repository. The SDK gives them notifications, files (with the user's permission), the system theme and more. See the developer guide in the [hyadeOS organisation](https://github.com/hyadeOSS).
 
 ---
 
@@ -179,15 +179,17 @@ For organizations you can set up the **Temp** account, which is flushed at every
 
 ## Community
 
-- Website: [hyadeos.github.io](https://hyadeos.github.io)
-- TikTok: [@_hyadeos_](https://www.tiktok.com/@_hyadeos_)
+- Website: [hyadeoss.github.io](https://hyadeoss.github.io)
+- TikTok: [@_hyadeoss_](https://www.tiktok.com/@_hyadeoss_)
 - Report a bug or suggest a feature on our Discord, or open an issue here.
 
 ---
 
 ## License and credits
 
-Licensed under the Apache License, Version 2.0. You may use this project if you give credit to the original creators and comply with the License. A copy is available at <http://www.apache.org/licenses/LICENSE-2.0>.
+Licensed under the Apache License, Version 2.0: see [LICENSE](LICENSE), and [NOTICE](NOTICE) for third-party components. You may use this project if you give credit to the original creators and comply with the License.
 
-- This project uses open source, free fonts from Google Fonts. Google Fonts is a trademark of Google LLC; privacy docs are at <https://developers.google.com/fonts/faq/privacy>.
-- This project uses open source, free, community-made Node/npm modules. All credit goes to their [authors](https://github.com/hyadeOS/#credits).
+Inside hyadeOS, the License, Terms of use, Privacy notice and Safety & notices are in setup and in **Settings → About**. Contact: contact.hyadeos@protonmail.com or the [Discord server](https://dsc.gg/mariowOS).
+
+- This project uses open source, free fonts from Google Fonts, stored in hyadeOS itself (nothing is loaded from Google). Google Fonts is a trademark of Google LLC.
+- This project uses open source, free, community-made Node/npm modules. All credit goes to their [authors](https://github.com/hyadeOSS/#credits).

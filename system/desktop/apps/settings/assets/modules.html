@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <script src="/desktop/assets/i18n-data.js"></script>
+  <script src="/desktop/assets/i18n.js"></script>
+  <script src="/desktop/assets/accent.js"></script>
+  <script src="/desktop/assets/hyadeos-dialogs.js"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title data-i18n="settings.modules.title">Modules</title>
+  <link href="/desktop/assets/fonts/fonts.css" rel="stylesheet">
+  <!-- Settings > Lab > Modules. Installed modules (server: /api/modules, toggle, install, remove)
+       and the Module Workshop (/api/modules/catalog). Chamomile loads them into the desktop. -->
+  <style>
+    html, body { margin: 0; height: 100%; background: transparent; -webkit-font-smoothing: antialiased; }
+    body { box-sizing: border-box; padding: 10px 20px 80px; overflow-y: auto; font-family: 'Poppins', sans-serif; color: #fff; }
+    ::-webkit-scrollbar { display: none; }
+    [hidden] { display: none !important; }
+    .settings-page-header { display: flex; align-items: center; gap: 8px; color: var(--sys-accent-text, #64d2ff); }
+    .settings-page-header h1 { margin: 0 0 0 4px; color: #fff; font-size: 20px; font-weight: 500; }
+    .settings-page-back { display: inline-flex; width: 32px; height: 32px; align-items: center; justify-content: center; padding: 0; border: 0; color: inherit; background: transparent; cursor: pointer; }
+    .settings-page-back:hover { opacity: .8; }
+    .intro { margin: 10px 0 16px; font-size: 12.5px; line-height: 1.55; color: rgba(255,255,255,.6); }
+    .intro strong { color: rgba(255,255,255,.85); font-weight: 600; }
+
+    .tabs { display: inline-flex; gap: 2px; padding: 3px; margin-bottom: 14px; border-radius: 999px; background: rgba(255,255,255,.07); }
+    .tabs button { padding: 6px 16px; border: 0; border-radius: 999px; background: transparent; color: rgba(255,255,255,.7); font: 500 12.5px 'Poppins', sans-serif; cursor: pointer; }
+    .tabs button.on { background: var(--m3-accent-active, #0a84ff); color: var(--m3-accent-on-active, #fff); }
+
+    .banner { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; padding: 12px 16px; border-radius: 12px; font-size: 12.5px;
+      background: color-mix(in srgb, var(--m3-accent-active, #0a84ff) 18%, rgba(30,30,30,.55)); }
+    .banner span { flex: 1; }
+
+    .card { box-sizing: border-box; margin-bottom: 12px; padding: 16px 18px; border-radius: 14px; background: rgba(30,30,30,.55); }
+    .card.off .card-body { opacity: .55; }
+    .card-head { display: flex; align-items: flex-start; gap: 12px; }
+    .card-title { flex: 1; min-width: 0; }
+    .name { display: flex; align-items: center; gap: 6px; font-size: 15.5px; font-weight: 600; }
+    .verified { font-size: 18px; color: var(--sys-accent-text, #64d2ff); font-variation-settings: 'FILL' 1; }
+    .author { font-size: 12px; color: rgba(255,255,255,.5); }
+    .desc { margin-top: 10px; padding: 10px 14px; border-radius: 10px; background: rgba(255,255,255,.05); font-size: 12.5px; line-height: 1.55; color: rgba(255,255,255,.75); white-space: pre-line; }
+    .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 10px; font-size: 12px; color: rgba(255,255,255,.5); }
+    .meta a, .link { color: var(--sys-accent-text, #64d2ff); text-decoration: none; cursor: pointer; background: none; border: 0; padding: 0; font: inherit; display: inline-flex; align-items: center; gap: 4px; }
+    .meta a:hover, .link:hover { text-decoration: underline; }
+    .meta .warn { color: #ff9f0a; display: inline-flex; align-items: center; gap: 4px; }
+    .meta .material-symbols-outlined, .link .material-symbols-outlined { font-size: 16px; }
+    .always { font-size: 11.5px; padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,.08); color: rgba(255,255,255,.6); white-space: nowrap; }
+    .settings-box { padding: 6px 18px; }
+    .set-row { display: flex; align-items: center; gap: 16px; padding: 12px 0; }
+    .set-row + .set-row { box-shadow: 0 -1px 0 rgba(255,255,255,.05); }
+    .set-text { flex: 1; min-width: 0; }
+    .set-title { font-size: 14px; font-weight: 500; }
+    .set-sub { margin-top: 2px; font-size: 12px; line-height: 1.45; color: rgba(255,255,255,.55); }
+    .problem { display: flex; gap: 10px; align-items: flex-start; margin: 10px 0 4px; padding: 10px 12px; border-radius: 10px; background: rgba(255,159,10,.12); color: #ffb340; font-size: 12.5px; line-height: 1.5; }
+    .problem .material-symbols-outlined { font-size: 19px; }
+    .card.flash { box-shadow: 0 0 0 2px var(--sys-accent-text, #64d2ff); transition: box-shadow .3s; }
+
+    .switch { position: relative; display: inline-block; width: 44px; height: 24px; flex-shrink: 0; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider { position: absolute; cursor: pointer; inset: 0; background-color: rgba(255,255,255,0.2); transition: .3s; border-radius: 24px; }
+    .slider:before { position: absolute; content: ""; height: 20px; width: 20px; left: 2px; bottom: 2px; background-color: white; transition: .3s; border-radius: 50%; box-shadow: 0 2px 4px rgba(0,0,0,0.2); }
+    input:checked + .slider { background-color: #34c759; }
+    input:checked + .slider:before { transform: translateX(20px); }
+
+    .get { height: 30px; padding: 0 16px; border: 0; border-radius: 999px; background: rgba(255,255,255,.1); color: var(--sys-accent-text, #64d2ff); font: 600 12.5px 'Poppins', sans-serif; cursor: pointer; white-space: nowrap; }
+    .get:disabled { color: rgba(255,255,255,.45); cursor: default; }
+    .empty { padding: 40px 20px; text-align: center; color: rgba(255,255,255,.55); font-size: 13px; line-height: 1.55; }
+    .empty .material-symbols-outlined { display: block; margin: 0 auto 10px; font-size: 40px; color: rgba(255,255,255,.35); }
+    .empty h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; color: #fff; }
+
+    .load { position: fixed; right: 20px; bottom: 18px; display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 18px; border: 0; border-radius: 999px;
+      background: var(--m3-accent-active, #0a84ff); color: var(--m3-accent-on-active, #fff); font: 600 13px 'Poppins', sans-serif; cursor: pointer; box-shadow: 0 8px 22px rgba(0,0,0,.35); }
+    .load .material-symbols-outlined { font-size: 19px; }
+
+    /* Welcome: shown the first time, and until this device's email is bound (modules need it). */
+    /* No background of its own: the Settings window glass shows through, like the other pages.
+       The page under it is hidden while it is open. It scrolls when the window is short. */
+    .welcome { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; box-sizing: border-box; padding: 14px 20px 22px;
+      overflow-y: auto; background: transparent; animation: wIn .35s ease; }
+    body:has(#welcome:not([hidden])) > :not(#welcome) { visibility: hidden; }
+    @keyframes wIn { from { opacity: 0; } }
+    .welcome .w-title { align-self: flex-start; margin: 0; font-size: 30px; font-weight: 500; }
+    .welcome .w-body { flex: 1 0 auto; padding: 20px 0; display: flex; flex-direction: column; align-items: center; justify-content: center; max-width: 520px; text-align: center; }
+    .w-icon { display: flex; width: 64px; height: 64px; align-items: center; justify-content: center; border-radius: 50%;
+      background: linear-gradient(180deg, #32d74b, #28a745); box-shadow: 0 6px 18px rgba(0,0,0,.3); }
+    .w-icon .material-symbols-outlined { font-size: 34px; color: #fff; font-variation-settings: 'FILL' 1; }
+    .welcome h2 { margin: 16px 0 14px; font-size: 22px; font-weight: 600; }
+    .welcome p { margin: 0 0 10px; font-size: 13.5px; line-height: 1.6; color: rgba(255,255,255,.88); }
+    .welcome p.warn { color: #ffb340; }
+    .welcome p.need { color: rgba(255,255,255,.7); }
+    .w-actions { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+    .w-btn { min-width: 134px; height: 30px; padding: 0 22px; border: 0; border-radius: 999px; cursor: pointer;
+      background: var(--m3-accent-active, #0a84ff); color: var(--m3-accent-on-active, #fff); font: 600 14px 'Poppins', sans-serif; }
+    .w-later { border: 0; background: none; color: rgba(255,255,255,.55); font: 12px 'Poppins', sans-serif; cursor: pointer; }
+    .w-later:hover { color: #fff; }
+    .w-note { font-size: 10.5px; line-height: 1.5; color: rgba(255,255,255,.4); text-align: center; }
+  </style>
+</head>
+<body>
+  <section class="welcome" id="welcome" hidden>
+    <h1 class="w-title" data-i18n="settings.modules.title">Modules</h1>
+    <div class="w-body">
+      <div class="w-icon"><span class="material-symbols-outlined">extension</span></div>
+      <h2 data-i18n="settings.modules.welcome">Welcome to Modules!</h2>
+      <p data-i18n="settings.modules.welcome-text">Add features and changes to your desktop, made by the hyadeOS team and by the community.</p>
+      <p class="warn" data-i18n="settings.modules.welcome-warn">Every module has full access to your desktop: a broken or harmful one can mess things up. Only install modules you trust.</p>
+      <p class="need" id="welcomeNeed" data-i18n="settings.modules.welcome-email">To use modules you first need to bind your email to this hyadeOS device: if anything goes wrong, you can always get back in through it and take things back.</p>
+    </div>
+    <div class="w-actions">
+      <button class="w-btn" id="welcomeBtn" data-i18n="settings.modules.continue">Continue</button>
+      <button class="w-later" id="welcomeLater" data-i18n="settings.modules.not-now">Not now</button>
+      <div class="w-note"><span data-i18n="settings.modules.welcome-note">Only official modules are verified.</span><br><span data-i18n="settings.modules.welcome-note2">You can switch any module off or remove it at any time.</span></div>
+    </div>
+  </section>
+
+  <div class="settings-page-header">
+    <button class="settings-page-back" type="button" onclick="location.href = 'lab.html'" aria-label="Back to Functions Lab" data-i18n-aria-label="settings.modules.back">
+      <span class="material-symbols-outlined">arrow_back_ios_new</span>
+    </button>
+    <h1 data-i18n="settings.modules.title">Modules</h1>
+  </div>
+  <p class="intro"><span data-i18n="settings.modules.intro">Every module you install has full access to the desktop. Only official modules are verified.</span><br>
+    <strong data-i18n="settings.modules.intro-warning">Anything can go wrong when you install a lot of modules: check for conflicts before installing anything.</strong></p>
+
+  <div class="tabs" role="tablist">
+    <button class="on" data-tab="installed" role="tab" data-i18n="settings.modules.installed">Installed</button>
+    <button data-tab="store" role="tab" data-i18n="settings.modules.store">Module Workshop</button>
+  </div>
+  <div class="banner" id="restartBanner" hidden>
+    <span data-i18n="settings.modules.restart-hint">Changes apply when the desktop restarts.</span>
+    <button class="get" id="restartBtn" data-i18n="settings.modules.restart">Restart desktop</button>
+  </div>
+  <div id="installedList"></div>
+  <div id="storeList" hidden></div>
+  <button class="load" id="loadBtn"><span class="material-symbols-outlined">add</span><span data-i18n="settings.modules.load">Load module</span></button>
+
+<script>
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const t = (k, f, v) => hyadeOSI18n.t(k, f, v);
+  let installed = [], tab = 'installed';
+
+  function requirePassword(onSuccess) {
+    if (window.parent && window.parent.requirePassword) window.parent.requirePassword(onSuccess, () => {});
+    else onSuccess();
+  }
+  const ask = () => new Promise(resolve => requirePassword(() => resolve(true)));
+  async function post(url, body) {
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) throw new Error(data.error || t('settings.modules.failed', 'Something went wrong.'));
+    return data;
+  }
+  const changed = () => { $('restartBanner').hidden = false; };
+  $('restartBtn').onclick = () => { try { window.top.location.reload(); } catch (e) { location.reload(); } };
+
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
+  const icon = name => el('span', 'material-symbols-outlined', name);
+  const nameOf = id => (installed.find(m => m.id === id) || {}).name || id;
+
+  function cardHead(m, right) {
+    const card = el('div', 'card'); card.id = 'mod-' + m.id;
+    const head = el('div', 'card-head'), title = el('div', 'card-title'), name = el('div', 'name', m.name);
+    if (m.official) { const v = icon('verified'); v.classList.add('verified'); v.title = t('settings.modules.verified', 'Official module'); name.append(v); }
+    title.append(name, el('div', 'author', t('settings.modules.by', 'by {author}', { author: m.author || t('settings.modules.unknown', 'unknown') })));
+    head.append(title);
+    if (right) head.append(right);
+    const body = el('div', 'card-body');
+    if (m.description) body.append(el('div', 'desc', m.description));
+    card.append(head, body);
+    return { card, body };
+  }
+
+  // Boot info and safe mode: one box above the modules.
+  let pageState = {};
+  function switchRow(title, subtitle, on, onChange) {
+    const row = el('div', 'set-row'), text = el('div', 'set-text');
+    text.append(el('div', 'set-title', title), el('div', 'set-sub', subtitle));
+    const sw = el('label', 'switch'), input = el('input'); input.type = 'checkbox'; input.checked = on;
+    input.onchange = async () => {
+      const want = input.checked; input.checked = !want;
+      if (!(await ask())) return;
+      try { await onChange(want); changed(); await load(); } catch (e) { mDialog.alert(e.message); }
+    };
+    sw.append(input, el('span', 'slider'));
+    row.append(text, sw);
+    return row;
+  }
+  function settingsBox() {
+    const box = el('div', 'card settings-box');
+    if (pageState.problem) {
+      const warn = el('div', 'problem');
+      const names = (pageState.problem.modules || []).map(nameOf).join(', ');
+      warn.append(icon('extension_off'), el('span', '', t('settings.modules.problem', 'The desktop did not start properly while {names} was loading, so safe mode went on.', { names })));
+      box.append(warn);
+    }
+    box.append(
+      switchRow(t('settings.modules.boot-info', 'Show module info at startup'), t('settings.modules.boot-info-sub', 'A short log when the desktop starts: which modules loaded, which are off, blocked, failed or stubs.'),
+        pageState.bootInfo === true, want => post('/api/modules/settings', { bootInfo: want })),
+      switchRow(t('settings.modules.safe-mode', 'Safe mode'), t('settings.modules.safe-mode-sub', 'Only the built-in modules load. Turns on by itself if modules keep the desktop from starting.'),
+        pageState.safeMode === true, want => post('/api/modules/settings', { safeMode: want })));
+    return box;
+  }
+
+  function renderInstalled() {
+    const list = $('installedList');
+    list.replaceChildren(settingsBox(), ...installed.map(m => {
+      let right;
+      if (m.core) right = el('span', 'always', t('settings.modules.always-on', 'Always on'));
+      else {
+        right = el('label', 'switch');
+        const input = el('input'); input.type = 'checkbox'; input.checked = m.enabled;
+        input.onchange = async () => {
+          const want = input.checked; input.checked = !want;
+          if (!(await ask())) return;
+          try { await post('/api/modules/toggle', { id: m.id, enabled: want }); changed(); await load(); }
+          catch (e) { mDialog.alert(e.message); }
+        };
+        right.append(input, el('span', 'slider'));
+      }
+      const { card, body } = cardHead(m, right);
+      if (!m.enabled) card.classList.add('off');
+      const meta = el('div', 'meta');
+      meta.append(el('span', '', `v${m.version}`));
+      const needs = [...(m.builtIn ? [] : ['misc-bugfixes']), ...m.requires].filter((x, i, a) => a.indexOf(x) === i);
+      if (needs.length) {
+        const span = el('span', '', t('settings.modules.needs', 'Needs') + ' ');
+        needs.forEach((id, i) => {
+          const a = el('a', '', nameOf(id)); a.href = '#';
+          a.onclick = e => { e.preventDefault(); const c = $('mod-' + id); if (c) { c.scrollIntoView({ behavior: 'smooth', block: 'center' }); c.classList.add('flash'); setTimeout(() => c.classList.remove('flash'), 1200); } };
+          span.append(a, document.createTextNode(i < needs.length - 1 ? ', ' : ''));
+        });
+        meta.append(span);
+      }
+      if (m.core) meta.append(el('span', '', t('settings.modules.core-note', 'Loads every other module. It cannot be switched off or removed.')));
+      if (m.enabled && m.blockedReason) { const w = el('span', 'warn'); w.append(icon('warning'), document.createTextNode(m.blockedReason)); meta.append(w); }
+      if (!m.builtIn) {
+        const rm = el('button', 'link'); rm.append(icon('delete'), document.createTextNode(t('settings.modules.remove', 'Remove')));
+        rm.onclick = async () => {
+          if (!(await mDialog.confirm(t('settings.modules.remove-confirm', 'Remove "{name}"?', { name: m.name })))) return;
+          if (!(await ask())) return;
+          try { await post('/api/modules/remove', { id: m.id }); changed(); await load(); } catch (e) { mDialog.alert(e.message); }
+        };
+        meta.append(rm);
+      }
+      body.append(meta);
+      return card;
+    }));
+  }
+
+  async function renderStore() {
+    const list = $('storeList');
+    list.replaceChildren(el('div', 'empty', t('settings.modules.loading', 'Loading…')));
+    let data = {};
+    try { data = await (await fetch('/api/modules/catalog', { cache: 'no-store' })).json(); } catch (e) { data = { offline: true }; }
+    if (!data.available) {
+      const box = el('div', 'empty'); box.append(icon(data.offline ? 'cloud_off' : 'storefront'),
+        el('h2', '', data.offline ? t('settings.modules.store-offline', 'You are offline') : t('settings.modules.store-soon', 'The Module Workshop is not open yet')),
+        el('div', '', t('settings.modules.store-soon-text', 'Modules will appear here once the hyadeOS module catalog is published. You can still load a module from its GitHub link.')));
+      return list.replaceChildren(box);
+    }
+    if (!data.modules.length) return list.replaceChildren(el('div', 'empty', t('settings.modules.store-empty', 'No modules in the Workshop yet.')));
+    list.replaceChildren(...data.modules.map(m => {
+      const have = installed.find(x => x.id === m.id);
+      const btn = el('button', 'get', have ? t('settings.modules.installed-btn', 'Installed') : t('settings.modules.get', 'Get'));
+      btn.disabled = !!have;
+      btn.onclick = () => install(m.repoUrl, btn);
+      return cardHead(m, btn).card;
+    }));
+  }
+
+  async function install(repoUrl, btn) {
+    if (!(await mDialog.confirm(t('settings.modules.install-confirm', 'Modules have full access to the desktop. Only install modules you trust. Install it?')))) return;
+    if (!(await ask())) return;
+    if (btn) { btn.disabled = true; btn.textContent = t('settings.modules.installing', 'Installing…'); }
+    try { await post('/api/modules/install', { repoUrl }); changed(); await load(); if (tab === 'store') renderStore(); }
+    catch (e) { mDialog.alert(e.message); if (btn) { btn.disabled = false; btn.textContent = t('settings.modules.get', 'Get'); } }
+  }
+  $('loadBtn').onclick = async () => {
+    const url = await mDialog.prompt(t('settings.modules.load-prompt', 'GitHub link of the module (a repository with a module.json):'),
+      { title: t('settings.modules.load', 'Load module'), placeholder: 'https://github.com/…' });
+    if (url && url.trim()) install(url.trim());
+  };
+
+  document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+    tab = b.dataset.tab;
+    document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+    $('installedList').hidden = tab !== 'installed';
+    $('storeList').hidden = tab !== 'store';
+    if (tab === 'store') renderStore();
+  });
+
+  // The welcome: until it has been read once, and for as long as no email is bound (then its
+  // button leads to Activation instead of continuing).
+  const WELCOME_KEY = 'hyadeosModulesWelcome';
+  function showWelcome(activated) {
+    let seen = false;
+    try { seen = localStorage.getItem(WELCOME_KEY) === '1'; } catch (e) {}
+    $('welcome').hidden = seen && activated;
+    if (seen && activated) return;
+    const btn = $('welcomeBtn');
+    if (activated) {
+      btn.textContent = t('settings.modules.continue', 'Continue');
+      btn.onclick = () => { try { localStorage.setItem(WELCOME_KEY, '1'); } catch (e) {} $('welcome').hidden = true; };
+    } else {
+      btn.textContent = t('settings.modules.bind-email', 'Bind your email');
+      btn.onclick = () => { location.href = 'activation.html'; };
+    }
+  }
+  $('welcomeLater').onclick = () => { location.href = 'lab.html'; };
+
+  let welcomeShown = false;
+  async function load() {
+    let data = {};
+    try { data = await (await fetch('/api/modules', { cache: 'no-store' })).json(); } catch (e) {}
+    installed = data.modules || [];
+    pageState = data;
+    renderInstalled();
+    if (!welcomeShown) { welcomeShown = true; showWelcome(data.activated === true); }
+  }
+  load();
+</script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+hyadeOS
+Copyright 2025-2026 mariowstech and the hyadeOS team
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes third-party software and fonts, each under its own license:
+
+Bundled in system/desktop/assets
+- Monaco Editor 0.36.1 (Microsoft Corporation) - MIT License
+  includes DOMPurify 2.3.1 (Cure53) - Apache License 2.0 or Mozilla Public License 2.0
+- JSZip 3.10.1 (Stuart Knightley) - MIT License or GPLv3 (used under the MIT License)
+- Font Awesome Free 6.0.0 (Fonticons, Inc.) - icons CC BY 4.0, fonts SIL OFL 1.1, code MIT License
+- Tailwind CSS (Tailwind Labs) - MIT License
+- Material Symbols (Google) - Apache License 2.0
+- Poppins, Inter, Nunito, Lora, Oswald, JetBrains Mono - SIL Open Font License 1.1
+- Roboto Mono, Roboto Slab - Apache License 2.0
+- MesloLGS NF (based on Meslo LG by André Berg, patched by Nerd Fonts) - Apache License 2.0
+
+npm packages (system/package.json)
+- Electron - MIT License
+- Express, body-parser, bcrypt, multer - MIT License
+- node-cron - ISC License
+- nodemailer - MIT-0 License
+
+Fonts and icons are served from this device; nothing is downloaded from Google or other font services at runtime.
+Font Awesome is a trademark of Fonticons, Inc. Google Fonts and Material Symbols are trademarks of Google LLC.

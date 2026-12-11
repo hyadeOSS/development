@@ -6,7 +6,6 @@
 // the browser, never included in /get-settings or backups, and are deleted on logout.
 // Audio is played by the user's own Spotify app/device; hyadeOS only shows and controls it.
 
-const { envVar } = require("./lib/env");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
@@ -31,7 +30,7 @@ function deleteToken() {
 
 function registerSpotifyRoutes(app, { getConfig, saveConfig, hasValidSession, port }) {
   const redirectUri = `http://127.0.0.1:${port}/api/spotify/callback`;
-  const clientId = () => getConfig().spotifyClientId || envVar("SPOTIFY_CLIENT_ID") || "";
+  const clientId = () => getConfig().spotifyClientId || process.env.HYADEOS_SPOTIFY_CLIENT_ID || "";
 
   const requireAuth = (req, res, next) => {
     if (!getConfig().passwordHash || hasValidSession(req)) return next();

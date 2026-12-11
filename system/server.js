@@ -4,8 +4,6 @@
 // Licensed under the Apache License, Version 2.0; you can use this file if you give credits to the original creators and you may not use this file except in compliance with the License. 
 // Obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0. 
 
-const { envVar } = require("./lib/env");
-const { LEGACY_TWM_FILE, isListedDesktop } = require("./lib/legacy-names");
 const express = require("express");
 const bodyParser = require("body-parser");
 const bcrypt = require("bcrypt");
@@ -61,8 +59,8 @@ const app = express();
 //
 // Third-party Store apps are the exception: they are served from a SEPARATE origin
 // (APPS_ORIGIN, see "THIRD-PARTY APP ISOLATION" below) so they cannot reach this one.
-const APPS_HOST = envVar("BIND_HOST") || "127.0.0.1";
-const APPS_PORT = Number(envVar("APPS_PORT") || Number(envVar("PORT") || 3000) + 1);
+const APPS_HOST = process.env.HYADEOS_BIND_HOST || "127.0.0.1";
+const APPS_PORT = Number(process.env.HYADEOS_APPS_PORT || Number(process.env.HYADEOS_PORT || 3000) + 1);
 const APPS_ORIGIN = `http://${APPS_HOST}:${APPS_PORT}`;
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -89,26 +87,38 @@ const CONTENT_SECURITY_POLICY = [
   "base-uri 'self'",
   "frame-ancestors 'self'"
 ].join("; ");
+// The Sandbox app's whole job is showing another hyadeOS in an iframe: local guests on
+// their own 127.0.0.1 port, or a remote PC over plain http. Only that page gets http: frames.
+const SANDBOX_APP_CSP = CONTENT_SECURITY_POLICY.replace(/frame-src [^;]*/, `frame-src 'self' https: http: ${APPS_ORIGIN}`);
+// When this kernel is itself a guest inside a host's Sandbox app, the host has to be
+// allowed to frame it (the host passes its own origins in HYADEOS_SANDBOX_PARENT).
+const SANDBOX_PARENT = String(process.env.HYADEOS_SANDBOX_PARENT || "")
+  .split(/\s+/).filter(origin => /^https?:\/\/[\w.-]+(:\d+)?$/.test(origin)).join(" ");
+const BASE_CSP = SANDBOX_PARENT
+  ? CONTENT_SECURITY_POLICY.replace("frame-ancestors 'self'", `frame-ancestors 'self' ${SANDBOX_PARENT}`)
+  : CONTENT_SECURITY_POLICY;
 app.use((req, res, next) => {
-  res.setHeader("Content-Security-Policy", CONTENT_SECURITY_POLICY);
+  const isSandboxApp = req.path === "/desktop/apps/sandbox/" || req.path === "/desktop/apps/sandbox/index.html";
+  res.setHeader("Content-Security-Policy", isSandboxApp ? SANDBOX_APP_CSP : BASE_CSP);
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "no-referrer");
-  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  // X-Frame-Options can't name another origin; frame-ancestors above does the job for guests.
+  if (!SANDBOX_PARENT) res.setHeader("X-Frame-Options", "SAMEORIGIN");
   next();
 });
 
-const PORT = Number(envVar("PORT") || 3000);
+const PORT = Number(process.env.HYADEOS_PORT || 3000);
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
   throw new Error('HYADEOS_PORT must be a valid TCP port');
 }
 const currentOS = process.platform;
-const SERVER_EXIT_CODES = Object.freeze({ SHUTDOWN: 20, UPDATE_RESTART: 21, KERNEL_REBOOT: 22 });
-const BACKEND_INSTANCE_ID = envVar("BACKEND_INSTANCE_ID") || null;
+const SERVER_EXIT_CODES = Object.freeze({ SHUTDOWN: 20, UPDATE_RESTART: 21, KERNEL_REBOOT: 22, INSTALL_UPDATE: 23 });
+const BACKEND_INSTANCE_ID = process.env.HYADEOS_BACKEND_INSTANCE_ID || null;
 let httpServer = null;
 let serverExitStarted = false;
-const SOTA_REPOSITORY_URL = "https://github.com/hyadeOS/SOTA.git";
-const SOTA_VERSION_URL = envVar("SOTA_VERSION_URL") ||
-  "https://api.github.com/repos/hyadeOS/SOTA/contents/version.json?ref=main";
+const SOTA_REPOSITORY_URL = "https://github.com/hyadeOSS/SOTA.git";
+const SOTA_VERSION_URL = process.env.HYADEOS_SOTA_VERSION_URL ||
+  "https://api.github.com/repos/hyadeOSS/SOTA/contents/version.json?ref=main";
 const SOTA_COMPONENTS = new Set([
   "calculator", "explorer", "feedback", "help", "music", "notes", "settings",
   "store", "terminal", "desktop"
@@ -257,7 +267,7 @@ function exitAfterServerClose(exitCode) {
 }
 
 function hasValidShutdownToken(req) {
-  const expected = envVar("SHUTDOWN_TOKEN");
+  const expected = process.env.HYADEOS_SHUTDOWN_TOKEN;
   if (!expected) return false;
 
   const supplied = req.get('authorization') || '';
@@ -315,17 +325,23 @@ if (fs.existsSync(configFile)) {
     connectedWifi: "Wi-Fi", 
     connectedBt: "Bluetooth",
     isEthernet: false,
-    ...(loadedConfig.quickSettings || {}) 
+    ...(loadedConfig.quickSettings || {})
   };
+  // hyadeOS 3.0: ACode installed before the move to hyadeOSS keeps working as a trusted app.
+  if (require("./lib/app-trust").moveAcodeToHyadeOSS(config.installedApps)) {
+    fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+  }
 }
 
 // Emails go through the hyadeOS mail relay (lib/mail.js): no mail password on the device.
 const mail = createMailClient({
-  relayUrl: envVar("MAIL_RELAY_URL") || "https://mariowos-mail.mariowos.workers.dev",
+  relayUrl: process.env.HYADEOS_MAIL_RELAY_URL || "https://mariowos-mail.mariowos.workers.dev",
   errorLogFile: path.join(__dirname, "mail-error.log")
 });
 
 function saveConfig() {
+  // The downloaded Store catalog may still list ACode under its pre-3.0 link: keep installs trusted.
+  require("./lib/app-trust").moveAcodeToHyadeOSS(config.installedApps);
   fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
 }
 
@@ -348,7 +364,7 @@ const LEAKED_SESSION_KEY_HASHES = new Set([
 const { issueSession, clearSession, hasValidSession, readSession, signAppToken, verifyAppToken } = createSessions({
   keyFile: path.join(__dirname, "session.key"),
   leakedKeyHashes: LEAKED_SESSION_KEY_HASHES,
-  secureCookie: envVar("SECURE_COOKIE") === "1"
+  secureCookie: process.env.HYADEOS_SECURE_COOKIE === "1"
 });
 const { comparePassword, lockSeconds: passwordLockSeconds } = createPasswordGuard((candidate, hash) => bcrypt.compare(candidate, hash));
 const users = createUsers({ baseDir: __dirname, getConfig: () => config, saveConfig });
@@ -356,15 +372,16 @@ const users = createUsers({ baseDir: __dirname, getConfig: () => config, saveCon
 // Standard (non-admin) accounts: whatever installs software, runs commands or changes the
 // system for everyone belongs to administrators. Enforced here, whatever the UI shows.
 const ADMIN_ONLY_ROUTES = [
-  /^\/api\/store\/(install|uninstall|do-upgrade|publish|eula|sideload)\b/,
+  /^\/api\/store\/(install|uninstall|do-upgrade|publish|eula|sideload|sources)\b/,
+  /^\/api\/acode\/git\/(fetch|pull|push)\b/i, // any letter case (Express routing ignores it); they use this computer's git credentials
   /^\/api\/remote\/exec\b/, /^\/api\/terminal\//, /^\/api\/sandbox\//, /^\/api\/recovery\//,
-  /^\/api\/system\/(factory-reset|reset-settings|reset-desktop|restore|backup|boot-logo|update-channel|keyring|ota-update|sota-update)\b/,
+  /^\/api\/system\/(factory-reset|reset-settings|reset-desktop|restore|backup|boot-logo|update-channel|keyring|ota-update|ota-download|install-staged-update|sota-update)\b/,
   /^\/api\/users\/(create|update|delete|reset-password)\b/,
   /^\/api\/rules\/(save|enabled)\b/,
   /^\/(save-settings|clear-settings|set-password|clear-password|upload-wallpaper)$/
 ];
 // Reading is fine, except where the read itself acts or hands out secrets.
-const ADMIN_ONLY_READS = /^\/api\/(system\/(backup|keyring|ota-update|sota-update)\b|terminal\/)/;
+const ADMIN_ONLY_READS = /^\/api\/(system\/(backup|keyring|ota-update|ota-download|sota-update)\b|terminal\/)/;
 function requireAdminFor(req, res, next) {
   if (req.user?.admin || !ADMIN_ONLY_ROUTES.some(route => route.test(req.path))) return next();
   if ((req.method === "GET" || req.method === "HEAD") && !ADMIN_ONLY_READS.test(req.path)) return next();
@@ -430,12 +447,15 @@ function enforceAppPermissions(req, res, next) {
 //  - they cannot WRITE to it: every state-changing request carrying a foreign Origin
 //    is refused below (this also stops any other web page from posting here);
 //  - they cannot sneak back onto this origin: their files are not served here.
-const TRUSTED_APP_OWNERS = new Set(["hyadeos", "mariowstech"]);
-function isThirdPartyApp(installed) {
-  if (!installed || !installed.repoUrl) return false; // built into the OS
-  const owner = String(installed.repoUrl).match(/^https:\/\/(?:raw\.githubusercontent\.com|github\.com)\/([^/]+)\//i);
-  return !owner || !TRUSTED_APP_OWNERS.has(owner[1].toLowerCase());
-}
+const { cleanDeviceName, hostnameFor, MAX_LENGTH: DEVICE_NAME_MAX } = require("./lib/device-name");
+const { isThirdPartyApp } = require("./lib/app-trust");
+const { canPublishApps } = require("./lib/store-access");
+const { recordBoot } = require("./lib/module-boot");
+const { validateManifest, resolveLoadOrder, CORE_ID: CORE_MODULE, BASE_ID: BASE_MODULE, BUILT_IN: BUILT_IN_MODULES, ID_RE: MODULE_ID_RE } = require("./lib/modules");
+const { removeTree } = require("./lib/remove-tree");
+const { readSotaState } = require("./lib/sota-state");
+const { readTakenDate, dateFromName } = require("./lib/photo-date");
+const { buildMemories } = require("./lib/memories"); // update downloads are git clones: read-only pack files // trusted owners and repos live there
 const thirdPartyAppIds = () => new Set((config.installedApps || []).filter(isThirdPartyApp).map(installed => installed.appId));
 
 const SHELL_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`, `http://${APPS_HOST}:${PORT}`]);
@@ -454,7 +474,7 @@ app.use("/desktop/apps/:appId", (req, res, next) => thirdPartyAppIds().has(req.p
 app.use(bodyParser.urlencoded({ extended: true }));
 // Notes can hold pasted images, so their route gets its own larger body limit (below).
 const jsonParser = express.json();
-const OWN_BODY_PARSER = new Set(["/api/system/notes", "/api/system/files/upload", "/api/system/files/upload-raw"]);
+const OWN_BODY_PARSER = new Set(["/api/system/notes", "/api/system/files/upload", "/api/system/files/upload-raw", "/api/photos/save"]);
 app.use((req, res, next) => OWN_BODY_PARSER.has(req.path) ? next() : jsonParser(req, res, next));
 app.use(requireSession);
 app.use(users.middleware(readSession, clearSession));
@@ -469,8 +489,12 @@ const requireAuthJson = (req, res, next) => (!config.passwordHash || hasValidSes
 require("./media-session").registerMediaSessionRoutes(app, { requireAuth: requireAuthJson });
 require("./bluetooth-watch").registerBluetoothWatchRoutes(app, { requireAuth: requireAuthJson });
 require("./online-services").registerOnlineServiceRoutes(app, { getConfig: () => config, saveConfig, requireAuth: requireAuthJson });
+// Random photo behind the Browser's new tab page (no login: that page runs in the browser's own session).
+require("./lib/browser-wallpaper").registerBrowserWallpaperRoute(app);
 // curl, telnet, ping, nslookup and ifconfig for the Terminal (administrators only, see above).
-require("./lib/terminal-net").registerTerminalNetRoutes(app, { requireAuth: requireAuthJson, resolveHomeEntry });
+require("./lib/terminal-net").registerTerminalNetRoutes(app, { requireAuth: requireAuthJson, resolveHomeEntry, getHostname: () => hostnameFor(config.deviceName) });
+// Git for ACode projects: one project folder in ~/ACode at a time (see lib/acode-git.js).
+require("./lib/acode-git").registerAcodeGitRoutes(app, { requireAuth: requireAuthJson, resolveVirtualPath: (...args) => resolveVirtualPath(...args) });
 
 app.get('/api/system/health', (req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -507,7 +531,7 @@ app.get('/api/system/boot-assets', (req, res) => {
 });
 
 app.post('/api/system/shutdown', (req, res) => {
-  if (envVar("MANAGED_BACKEND") !== '1' || !hasValidShutdownToken(req)) {
+  if (process.env.HYADEOS_MANAGED_BACKEND !== '1' || !hasValidShutdownToken(req)) {
     return res.status(403).json({ success: false, error: 'Shutdown is only available to the trusted Electron shell' });
   }
 
@@ -516,7 +540,7 @@ app.post('/api/system/shutdown', (req, res) => {
 });
 
 app.post('/api/system/reboot', (req, res) => {
-  if (envVar("MANAGED_BACKEND") !== '1' || !hasValidShutdownToken(req)) {
+  if (process.env.HYADEOS_MANAGED_BACKEND !== '1' || !hasValidShutdownToken(req)) {
     return res.status(403).json({ success: false, error: 'Kernel reboot is only available to the trusted Electron shell' });
   }
 
@@ -609,6 +633,9 @@ app.get("/desktop/assets/i18n-data.js", (req, res) => {
 app.get("/desktop/notes-db.json", (req, res) => res.status(404).end());
 // Home folders are read through the file API, as their owner: never as plain static files.
 app.use("/desktop/home", (req, res) => res.status(404).end());
+// hyadeOS 3.0 renamed the desktop to usrland: old links and saved settings still land there.
+app.get("/desktop/com.hyadeos.desktop.html", (req, res) => res.redirect(302, "/desktop/com.hyadeos.usrland.html"));
+app.get("/desktop/fallback/com.hyadeos.desktop.html", (req, res) => res.redirect(302, "/desktop/fallback/com.hyadeos.usrland.html"));
 app.use("/desktop", express.static(path.join(__dirname, "desktop")));
 app.use("/loginui", express.static(path.join(__dirname, "loginui")));
 app.use("/lockscreen", express.static(path.join(__dirname, "lockscreen")));
@@ -675,7 +702,7 @@ app.post("/api/system/set-volume", (req, res) => {
   exec(cmd, (err) => {
     if (err) console.error("Volume sync error:", err.message);
     config.quickSettings.volume = volNum;
-    fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+    saveConfig();
     res.json({ success: true, volume: volNum });
   });
 });
@@ -686,21 +713,25 @@ const appIconUpload = multer({
     destination: (req, file, cb) => cb(null, path.join(__dirname, "desktop/assets")),
     filename: (req, file, cb) => {
       const safeId = req.body.id ? req.body.id.replace(/[^a-zA-Z0-9_-]/g, '') : "app";
+      // Store screenshots go next to icons; each gets a unique name.
+      if (file.fieldname === "screenshotFiles") {
+        const ext = { "image/jpeg": "jpg", "image/webp": "webp" }[file.mimetype] || "png";
+        return cb(null, `shot_${safeId}_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.${ext}`);
+      }
       cb(null, `icon_${safeId}_${Date.now()}.png`);
     }
   }),
-  fileFilter: (req, file, cb) => cb(null, ["image/png", "image/jpeg"].includes(file.mimetype))
+  fileFilter: (req, file, cb) => cb(null, ["image/png", "image/jpeg"].includes(file.mimetype) || (file.fieldname === "screenshotFiles" && file.mimetype === "image/webp"))
 });
 
 app.get("/api/system/desktops", (req, res) => {
   try {
     const desktopDir = path.join(__dirname, "desktop");
     const files = fs.readdirSync(desktopDir);
-    // A secondary desktop installed before the rename (com.hyadeoss.twm.html) is still listed (lib/legacy-names.js).
-    const desktops = files.filter(isListedDesktop);
+    const desktops = files.filter(f => f.startsWith("com.hyadeos.") && f.endsWith(".html") && !f.includes("loginui"));
     res.json({ success: true, desktops });
   } catch (err) {
-    res.json({ success: false, desktops: ["com.hyadeos.desktop.html"] });
+    res.json({ success: false, desktops: ["com.hyadeos.usrland.html"] });
   }
 });
 
@@ -870,7 +901,7 @@ app.post("/api/system/quick-settings", async (req, res) => {
   }
 
   config.quickSettings[setting] = value;
-  fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+  saveConfig();
   res.json({ success: true, quickSettings: config.quickSettings });
 });
 
@@ -1034,7 +1065,7 @@ app.post("/api/system/connect-wifi", (req, res) => {
     return runWindowsRadios(["-Action", "connect", "-Ssid", ssid], { HYADEOS_WIFI_PASSWORD: password }).then(() => {
       config.quickSettings.connectedWifi = ssid;
       config.quickSettings.wifi = true;
-      fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+      saveConfig();
       res.json({ success: true, connectedWifi: ssid });
     }).catch(() => res.status(500).json({ success: false, error: "Unable to connect to the network." }));
   }
@@ -1058,7 +1089,7 @@ app.post("/api/system/connect-wifi", (req, res) => {
     if (err) return res.status(500).json({ success: false, needsPassword: currentOS === "win32", error: "Unable to connect to the network." });
     config.quickSettings.connectedWifi = ssid;
     config.quickSettings.wifi = true;
-    fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+    saveConfig();
     res.json({ success: true, connectedWifi: ssid });
   });
 });
@@ -1155,7 +1186,7 @@ if (currentOS === "linux") {
   const applyToggle = () => {
     config.quickSettings.connectedBt = isConnected ? null : name;
     config.quickSettings.bluetooth = true;
-    fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+    saveConfig();
     res.json({ success: true, connectedBt: config.quickSettings.connectedBt });
   };
 
@@ -1197,7 +1228,7 @@ app.post("/api/system/restore", backupUpload.single("backupFile"), async (req, r
     // A backup can never add or change accounts: the ones on this machine stay.
     config = { ...importedConfig, passwordHash: currentPass, users: config.users || [] };
     
-    fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+    saveConfig();
     res.json({ success: true, message: "Backup restored successfully" });
   } catch (e) {
     res.status(400).json({ success: false, error: "Invalid backup file format" });
@@ -1241,7 +1272,7 @@ app.post("/api/recovery/set-flashing", async (req, res) => {
   const ok = await comparePassword(password, config.passwordHash);
   if (!ok) return res.status(403).json({ success: false, error: "Incorrect password." });
   config.allowFlashing = enabled;
-  fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+  saveConfig();
   res.json({ success: true, allowFlashing: enabled,
     note: enabled
       ? "Custom flashing unlocked. Unsigned builds can now be installed deliberately; the system is no longer integrity-guaranteed."
@@ -1260,7 +1291,7 @@ app.post("/api/recovery/wipe", (req, res) => {
     quickSettings: { wifi: true, bluetooth: true, dnd: false, powerMode: "Balanced", isEthernet: false }
   };
   
-  fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+  saveConfig();
   fs.writeFileSync(path.join(__dirname, "keys.json"), JSON.stringify([]));
   res.json({ success: true });
 });
@@ -1274,7 +1305,7 @@ app.post("/api/system/frp-unlock", async (req, res) => {
     if (match) {
       config.frpLock = false;
       config.passwordHash = null; // Cleared for fresh setup
-      fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+      saveConfig();
       return res.json({ success: true });
     }
     return res.json({ success: false, error: "Incorrect password." });
@@ -1292,7 +1323,7 @@ app.post("/api/system/frp-unlock", async (req, res) => {
         return res.json({ success: false, error: "Invalid credentials file." });
       }
       config.frpLock = false;
-      fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+      saveConfig();
       return res.json({ success: true });
     } catch (e) {
       return res.json({ success: false, error: "Invalid credentials file." });
@@ -1376,11 +1407,37 @@ app.post("/api/email/verify-code", async (req, res) => {
   if (!isValidEmail(email)) return res.status(400).json({ success: false, error: "Invalid email address." });
   const result = await checkCode("verify", email, req.body.code);
   if (!result.ok) return res.status(400).json({ success: false, error: result.error });
+  // Activation: the device is bound once an email is verified; the date is kept until that email changes.
+  if (!config.verified || !config.activatedAt || (config.email || "").toLowerCase() !== email.toLowerCase()) config.activatedAt = new Date().toISOString();
   config.email = email;
   config.verified = true;
   config.mailToken = result.token || null;
   saveConfig();
-  res.json({ success: true, message: "Email verified!" });
+  res.json({ success: true, message: "Email verified!", activatedAt: config.activatedAt });
+});
+
+// --- LEGAL (setup: "I accept the License and the Terms of use") ---
+// Records which version of the legal documents (desktop/legal/) was accepted and when.
+const LEGAL_VERSION = "2026-11-25";
+app.post("/api/legal/accept", requireAuthJson, (req, res) => {
+  if (String(req.body?.version || "") !== LEGAL_VERSION) return res.status(400).json({ success: false, error: "Unknown document version." });
+  config.legalAccepted = { version: LEGAL_VERSION, at: new Date().toISOString() };
+  saveConfig();
+  res.json({ success: true, ...config.legalAccepted });
+});
+
+// --- ACTIVATION (Settings > Activation) ---
+// Activated = an email verified through the mail relay is bound to this system's account.
+// activatedAt is null for systems verified before the date was recorded.
+app.get("/api/activation", requireAuthJson, (req, res) => {
+  res.json({
+    success: true,
+    activated: Boolean(config.verified && config.email),
+    email: config.email || "",
+    username: config.username || "",
+    activatedAt: config.verified && config.activatedAt ? config.activatedAt : null,
+    mailAvailable: mail.configured
+  });
 });
 
 // --- PASSWORD RECOVERY (uses the verified email) ---
@@ -1441,7 +1498,7 @@ app.post("/login", async (req, res) => {
   if (!match) return res.status(401).send("Incorrect password.");
   users.ensureHome(account);
   issueSession(res, account.id); // A-02: start an authenticated session for subsequent API calls.
-  res.sendFile(path.join(__dirname, "desktop/com.hyadeos.desktop.html"));
+  res.sendFile(path.join(__dirname, "desktop/com.hyadeos.usrland.html"));
 });
 
 // Personalisation from Settings → Wallpaper & Style. Every field is validated so the
@@ -1458,7 +1515,17 @@ const DESKTOP_STYLE_SCHEMA = {
   nightWarmth: v => clampNumber(v, 10, 60),
   nightSchedule: v => ["off", "sunset", "custom"].includes(v) ? v : undefined,
   nightFrom: v => /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : undefined,
-  nightTo: v => /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : undefined
+  nightTo: v => /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : undefined,
+  dockMagnify: v => typeof v === "boolean" ? v : undefined,
+  // Taskbar: one bar or three islands (menu and search | apps | status), hidden until the
+  // pointer reaches the bottom edge, apps centred or on the left, its size and how see-through it is.
+  taskbarStyle: v => ["classic", "split"].includes(v) ? v : undefined,
+  taskbarAutoHide: v => typeof v === "boolean" ? v : undefined,
+  taskbarAlign: v => ["center", "left"].includes(v) ? v : undefined,
+  taskbarSize: v => ["small", "medium", "large"].includes(v) ? v : undefined,
+  taskbarOpacity: v => clampNumber(v, 0, 100),
+  tiling: v => typeof v === "boolean" ? v : undefined,
+  tilingGap: v => clampNumber(v, 0, 32)
 };
 function clampNumber(value, min, max) {
   const n = Number(value);
@@ -1478,6 +1545,8 @@ app.post("/api/desktop-style", (req, res) => {
 
 app.get("/get-settings", (req, res) => {
   const safe = { ...config };
+  safe.hostname = hostnameFor(config.deviceName); // terminal prompt and $HOSTNAME
+  safe.canPublishApps = canPublishApps(config); // Store > Submit an app
   safe.hasPassword = !!config.passwordHash; // lets Settings ask for it before destructive actions
   // Third-party Store apps open from their own origin (see THIRD-PARTY APP ISOLATION).
   safe.appsOrigin = APPS_ORIGIN;
@@ -1510,7 +1579,17 @@ const SAVE_SETTINGS_ALLOWED = new Set([
   "sendReports", "wallpaper", "theme", "accentColor", "language"
 ]);
 app.post("/save-settings", (req, res) => {
-  const { username, email, ...extra } = req.body;
+  const { username, email, deviceName, ...extra } = req.body;
+  // The computer has one name for every account: only the owner can rename it. Empty resets it.
+  if (deviceName !== undefined) {
+    if (req.user && !req.user.owner) return res.status(403).json({ success: false, error: "Only the owner can rename this computer." });
+    if (deviceName === null || (typeof deviceName === "string" && !deviceName.trim())) delete config.deviceName;
+    else {
+      const cleanDevice = cleanDeviceName(deviceName);
+      if (!cleanDevice) return res.status(400).json({ success: false, error: `The name must be 1-${DEVICE_NAME_MAX} characters.` });
+      config.deviceName = cleanDevice;
+    }
+  }
   if (username !== undefined || email !== undefined) {
     const cleanName = String(username || "").trim();
     const cleanEmail = String(email || "").trim();
@@ -1518,6 +1597,7 @@ app.post("/save-settings", (req, res) => {
     if (!isValidEmail(cleanEmail)) return res.status(400).json({ success: false, error: "Invalid email address." });
     if ((config.email || "").toLowerCase() !== cleanEmail.toLowerCase()) {
       config.verified = false;
+      delete config.activatedAt;
       config.sendReports = false;
       scheduleDailyEmail();
     }
@@ -1528,14 +1608,14 @@ app.post("/save-settings", (req, res) => {
     if (key === "language" && !isAvailableLanguage(extra[key])) return;
     if (SAVE_SETTINGS_ALLOWED.has(key)) config[key] = extra[key];
   });
-  fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+  saveConfig();
   res.json({ success: true, message: "Settings saved!" });
 });
 
 app.post("/clear-settings", (req, res) => {
   config.username = null;
   config.email = null;
-  fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+  saveConfig();
   res.json({ success: true, message: "Settings cleared!" });
 });
 
@@ -1548,7 +1628,7 @@ app.post("/set-password", async (req, res) => {
   }
   config.username = username;
   config.passwordHash = await bcrypt.hash(newPassword, 10);
-  fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+  saveConfig();
   issueSession(res); // A-02: the user who just set the password is now authenticated.
   res.send("Configurazione completata!");
 });
@@ -1560,7 +1640,7 @@ app.post("/clear-password", async (req, res) => {
     if (!ok) return res.status(401).send("Current password is incorrect.");
   }
   config.passwordHash = null;
-  fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+  saveConfig();
   clearSession(res);
   res.send("Password cleared! You can now log in without a password.");
 });
@@ -1687,7 +1767,7 @@ app.post("/api/system/factory-reset", async (req, res) => {
   }
   const errors = [];
   const removePath = target => {
-    try { if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true }); }
+    try { if (fs.existsSync(target)) removeTree(target); }
     catch (e) { errors.push(path.basename(target) + ": " + e.message); }
   };
   removePath(path.join(__dirname, "spotify-token.json"));
@@ -1698,7 +1778,6 @@ app.post("/api/system/factory-reset", async (req, res) => {
     if (isValidAppId(app.appId)) removePath(path.join(__dirname, "desktop", "apps", app.appId));
   });
   removePath(path.join(__dirname, "desktop", "com.hyadeos.twm.html"));
-  removePath(path.join(__dirname, "desktop", LEGACY_TWM_FILE));
   const assetsDir = path.join(__dirname, "desktop", "assets");
   try {
     fs.readdirSync(assetsDir)
@@ -1766,6 +1845,7 @@ app.post("/api/system/reset-settings", (req, res) => {
   config.sendReports = false;
   config.email = "";
   config.verified = false;
+  delete config.activatedAt;
   ["darkMode", "performance", "animations", "developer", "allowFlashing"].forEach(key => delete config[key]);
   saveConfig();
   scheduleDailyEmail();
@@ -1780,138 +1860,485 @@ app.post("/api/system/reset-desktop", (req, res) => {
   res.json({ success: true, message: "Desktop ripristinato" });
 });
 
-const REMOTE_CATALOG_URL = "https://raw.githubusercontent.com/hyadeOS/store-catalog/main/store-catalog.json";
-const localCatalogFile = path.join(__dirname, "store-catalog.json");
+// --- STORE: CATALOG SOURCES ---
+// The Store reads two catalogs. "stable" is always on; "insiders" is an opt-in source of
+// early builds. Sources are additive (you never switch away from stable): an app can be
+// stable-only, insiders-only, or exist in both, and then the user picks one at install.
+// Each source is a remote JSON list cached locally, merged with apps published on this
+// machine. A stable entry may also carry an inline `insiders: { repoUrl, eula, desc }`.
+const STORE_CATALOG_SOURCES = {
+  stable: {
+    remote: "https://raw.githubusercontent.com/hyadeOSS/store-catalog/main/store-catalog.json",
+    local: path.join(__dirname, "store-catalog.json")
+  },
+  insiders: {
+    remote: "https://raw.githubusercontent.com/hyadeOSS/store-catalog/main/store-catalog-insiders.json",
+    local: path.join(__dirname, "store-catalog-insiders.json")
+  }
+};
+const STORE_CHANNELS = ["stable", "insiders"];
+const localCatalogFile = STORE_CATALOG_SOURCES.stable.local;
+if (!config.storeSources || typeof config.storeSources !== "object") config.storeSources = { insiders: false };
+const storeChannel = value => (value === "insiders" ? "insiders" : "stable");
+const insidersEnabled = () => Boolean(config.storeSources && config.storeSources.insiders);
 
-// The app store is the public software layer of hyadeOS.
-// It blends a remote catalog with local packages so the desktop can stay fresh without
-// losing custom apps that are built specifically for a branch or device.
-app.get("/api/store/catalog", async (req, res) => {
-  let catalog = [];
+function readLocalCatalog(channel) {
   try {
-    const response = await fetch(REMOTE_CATALOG_URL);
-    if (response.ok) {
-      catalog = await response.json();
-      
-      if (fs.existsSync(localCatalogFile)) {
-        const localCatalog = JSON.parse(fs.readFileSync(localCatalogFile, "utf8"));
-        const remoteIds = new Set(catalog.map(a => a.id));
-        localCatalog.forEach(localApp => {
-          if (!remoteIds.has(localApp.id)) catalog.push(localApp);
-        });
-      }
-      fs.writeFileSync(localCatalogFile, JSON.stringify(catalog, null, 2));
-    }
-  } catch (err) {
-    if (fs.existsSync(localCatalogFile)) {
-      catalog = JSON.parse(fs.readFileSync(localCatalogFile, "utf8"));
+    const data = JSON.parse(fs.readFileSync(STORE_CATALOG_SOURCES[channel].local, "utf8"));
+    return Array.isArray(data) ? data.filter(a => a && typeof a.id === "string") : [];
+  } catch (e) { return []; }
+}
+
+function writeLocalCatalog(channel, catalog) {
+  fs.writeFileSync(STORE_CATALOG_SOURCES[channel].local, JSON.stringify(catalog, null, 2));
+}
+
+// Fetch one source and merge in the apps that only exist locally (published here).
+// Offline, the cached copy is used as-is.
+async function refreshCatalog(channel) {
+  const local = readLocalCatalog(channel);
+  try {
+    const response = await fetch(STORE_CATALOG_SOURCES[channel].remote);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const remote = await response.json();
+    if (!Array.isArray(remote)) throw new Error("Catalog is not a list");
+    const catalog = remote.filter(a => a && typeof a.id === "string");
+    const remoteIds = new Set(catalog.map(a => a.id));
+    const localIds = new Set(local.map(a => a.id));
+    const addedCount = catalog.filter(a => !localIds.has(a.id)).length;
+    local.forEach(a => { if (!remoteIds.has(a.id)) catalog.push(a); });
+    writeLocalCatalog(channel, catalog);
+    return { ok: true, catalog, addedCount };
+  } catch (e) {
+    return { ok: false, catalog: local, addedCount: 0, error: e.message };
+  }
+}
+
+function catalogVariant(channel, entry) {
+  const v = { channel, repoUrl: entry.repoUrl };
+  if (entry.eula) v.eula = entry.eula;
+  if (entry.desc) v.desc = entry.desc;
+  if (entry.version) v.version = String(entry.version);
+  if (Array.isArray(entry.screenshots)) v.screenshots = entry.screenshots;
+  return v;
+}
+
+// One list of apps, each with the builds ("variants") the enabled sources offer.
+// Top-level repoUrl/eula stay the default build, so older clients (Terminal's
+// `store add`) keep working unchanged.
+function buildStoreCatalog(stable, insiders) {
+  const apps = new Map();
+  for (const entry of stable) {
+    const { insiders: inline, ...rest } = entry;
+    const item = { ...rest, variants: [catalogVariant("stable", entry)] };
+    if (inline && insiders && inline.repoUrl) item.variants.push(catalogVariant("insiders", { ...entry, eula: null, desc: null, version: null, screenshots: null, ...inline }));
+    apps.set(entry.id, item);
+  }
+  for (const entry of insiders || []) {
+    const existing = apps.get(entry.id);
+    if (existing) {
+      existing.variants = existing.variants.filter(v => v.channel !== "insiders");
+      existing.variants.push(catalogVariant("insiders", entry));
+    } else {
+      const { insiders: _ignored, ...rest } = entry;
+      apps.set(entry.id, { ...rest, variants: [catalogVariant("insiders", entry)] });
     }
   }
-  res.json(catalog);
+  return [...apps.values()].map(app => ({
+    ...app,
+    channels: app.variants.map(v => v.channel),
+    insidersOnly: app.variants.every(v => v.channel === "insiders")
+  }));
+}
+
+async function loadStoreCatalog({ refresh = true } = {}) {
+  const withInsiders = insidersEnabled();
+  const [stable, insiders] = await Promise.all([
+    refresh ? refreshCatalog("stable").then(r => r.catalog) : readLocalCatalog("stable"),
+    withInsiders ? (refresh ? refreshCatalog("insiders").then(r => r.catalog) : readLocalCatalog("insiders")) : null
+  ]);
+  return buildStoreCatalog(stable, insiders);
+}
+
+app.get("/api/store/catalog", async (req, res) => {
+  res.json(await loadStoreCatalog());
 });
 
 app.get("/api/store/update", async (req, res) => {
-  let oldCatalog = [];
-  if (fs.existsSync(localCatalogFile)) oldCatalog = JSON.parse(fs.readFileSync(localCatalogFile, "utf8"));
-  const oldIds = new Set(oldCatalog.map(a => a.id));
-
-  try {
-    const response = await fetch(REMOTE_CATALOG_URL);
-    if (!response.ok) throw new Error("Fetch failed");
-    const remoteCatalog = await response.json();
-    
-    let addedCount = 0;
-    remoteCatalog.forEach(app => { if (!oldIds.has(app.id)) addedCount++; });
-    
-    const remoteIds = new Set(remoteCatalog.map(a => a.id));
-    oldCatalog.forEach(localApp => {
-      if (!remoteIds.has(localApp.id)) remoteCatalog.push(localApp);
-    });
-
-    fs.writeFileSync(localCatalogFile, JSON.stringify(remoteCatalog, null, 2));
-    res.json({ success: true, addedCount });
-  } catch (err) {
-    res.status(500).json({ success: false, error: "Failed to fetch remote catalog" });
-  }
+  const channels = insidersEnabled() ? STORE_CHANNELS : ["stable"];
+  const results = await Promise.all(channels.map(refreshCatalog));
+  if (results.every(r => !r.ok)) return res.status(500).json({ success: false, error: "Failed to fetch remote catalog" });
+  res.json({ success: true, addedCount: results.reduce((n, r) => n + r.addedCount, 0) });
 });
 
-// Version-aware upgrade check. For each installed app we compare the version it was
-// installed with against the version declared in its repo's version.json (the app
-// author's own file, on their git). An app is upgradable only when the repo declares
-// a strictly NEWER semantic version — the same rule the system updater uses.
+app.get("/api/store/sources", (req, res) => {
+  res.json({ stable: true, insiders: insidersEnabled() });
+});
+
+app.post("/api/store/sources", (req, res) => {
+  config.storeSources = { insiders: Boolean(req.body && req.body.insiders) };
+  saveConfig();
+  res.json({ success: true, stable: true, insiders: insidersEnabled() });
+});
+
+// The version each build of a catalog app declares (catalog field, else its repo's
+// version.json). The repo is looked up in the catalog, never taken from the request.
+app.get("/api/store/app-versions", async (req, res) => {
+  const id = String(req.query.id || "");
+  const entry = (await loadStoreCatalog({ refresh: false })).find(a => a.id === id);
+  if (!entry) return res.status(404).json({ success: false, error: "Unknown app" });
+  const versions = {};
+  await Promise.all(entry.variants.map(async v => {
+    versions[v.channel] = v.version || (isAllowedRepoUrl(v.repoUrl) && /\.git$/.test(v.repoUrl) ? await fetchRepoVersion(v.repoUrl) : null);
+  }));
+  res.json({ success: true, versions });
+});
+
+// --- STORE: APP UPDATES ---
+// Three kinds of installed app, three ways to tell that a newer build exists:
+//  - git clone with version.json on both sides: the repo must declare a strictly NEWER
+//    semantic version (same rule as the system updater);
+//  - git clone without version.json: the remote HEAD commit differs from the local one;
+//  - single raw .html file: the published file's SHA-256 differs from the installed one.
+// Sideloaded ("local:") apps have no remote and are never updated.
+function storeGit(args, cwd) {
+  return new Promise(resolve => {
+    let out = "";
+    const child = spawn("git", args, { cwd });
+    child.stdout.on("data", d => { out += d; });
+    child.on("error", () => resolve({ ok: false, out: "" }));
+    child.on("close", code => resolve({ ok: code === 0, out: out.trim() }));
+  });
+}
+
+function installedAppFile(app) {
+  return app.appId === "tiles"
+    ? path.join(__dirname, "desktop", "com.hyadeos.twm.html")
+    : path.join(__dirname, "desktop", "apps", app.appId, "index.html");
+}
+
+const sha256 = data => crypto.createHash("sha256").update(data).digest("hex");
+
+async function checkAppUpdate(app) {
+  if (!isAllowedRepoUrl(app.repoUrl)) return null;
+  const dir = path.join(__dirname, "desktop", "apps", app.appId);
+  const base = { appId: app.appId, title: app.title, icon: app.icon, channel: storeChannel(app.channel) };
+
+  if (fs.existsSync(path.join(dir, ".git"))) {
+    const current = readInstalledAppVersion(app.appId) || app.version || null;
+    const latest = await fetchRepoVersion(app.repoUrl);
+    if (current && latest) {
+      return isNewerVersion(latest, current) ? { ...base, kind: "git", current, latest } : null;
+    }
+    const [local, remote] = await Promise.all([
+      storeGit(["rev-parse", "HEAD"], dir),
+      storeGit(["ls-remote", "origin", "HEAD"], dir)
+    ]);
+    const remoteHead = remote.ok ? remote.out.split(/\s+/)[0] : "";
+    if (!local.ok || !remoteHead || remoteHead === local.out) return null;
+    return { ...base, kind: "git", current: current || local.out.slice(0, 7), latest: latest || remoteHead.slice(0, 7) };
+  }
+
+  if (!/\.git$/.test(app.repoUrl)) {
+    const file = installedAppFile(app);
+    if (!fs.existsSync(file)) return null;
+    try {
+      const r = await fetch(app.repoUrl);
+      if (!r.ok) return null;
+      const content = await r.text();
+      if (sha256(content) === sha256(fs.readFileSync(file, "utf8"))) return null;
+      return { ...base, kind: "file", current: app.version || "installed", latest: "new build", content };
+    } catch (e) { return null; }
+  }
+  return null;
+}
+
+async function applyAppUpdate(app, update) {
+  if (update.kind === "file") {
+    fs.writeFileSync(installedAppFile(app), update.content);
+  } else {
+    const dir = path.join(__dirname, "desktop", "apps", app.appId);
+    // Pull from the pinned origin only; never a URL taken from the request body.
+    const fetched = await storeGit(["fetch", "--depth", "1", "origin", "HEAD"], dir);
+    if (!fetched.ok) return false;
+    const reset = await storeGit(["reset", "--hard", "FETCH_HEAD"], dir);
+    if (!reset.ok) return false;
+  }
+  // Only a version.json counts as a version; commit/file builds stay unversioned.
+  app.version = readInstalledAppVersion(app.appId) || null;
+  app.updatedAt = new Date().toISOString();
+  return true;
+}
+
+async function findAppUpdates(appIds) {
+  const wanted = Array.isArray(appIds) && appIds.length ? new Set(appIds.map(String)) : null;
+  const apps = (config.installedApps || []).filter(a => a && a.appId && (!wanted || wanted.has(a.appId)));
+  const results = await Promise.all(apps.map(a => checkAppUpdate(a).catch(() => null)));
+  return apps.map((app, i) => ({ app, update: results[i] })).filter(r => r.update);
+}
+
 app.get("/api/store/check-upgrades", async (req, res) => {
-  const installedApps = config.installedApps || [];
-  const upgrades = [];
-  for (const app of installedApps) {
-    const targetPath = path.join(__dirname, "desktop/apps", app.appId);
-    if (!fs.existsSync(targetPath) || !isAllowedRepoUrl(app.repoUrl)) continue;
-    const current = app.version || readInstalledAppVersion(app.appId);
-    const latest = await fetchRepoVersion(app.repoUrl);
-    if (latest && (!current || isNewerVersion(latest, current))) {
-      upgrades.push({ appId: app.appId, title: app.title, current: current || "unknown", latest });
-    }
-  }
-  res.json({ success: true, upgrades });
+  const found = await findAppUpdates();
+  res.json({ success: true, upgrades: found.map(({ update: { content, ...u } }) => u) });
 });
 
-// Apply upgrades. Only apps that are git clones from an allowed repo and that actually
-// declare a newer version.json are pulled; the recorded version is then refreshed.
+// Body: { appIds?: string[] } (all pending updates when omitted).
 app.post("/api/store/do-upgrade", async (req, res) => {
-  const installedApps = config.installedApps || [];
-  let count = 0;
+  const found = await findAppUpdates(req.body && req.body.appIds);
   const updated = [];
-  for (const app of installedApps) {
-    const targetPath = path.join(__dirname, "desktop/apps", app.appId);
-    if (!fs.existsSync(path.join(targetPath, ".git")) || !isAllowedRepoUrl(app.repoUrl)) continue;
-    const current = app.version || readInstalledAppVersion(app.appId);
-    const latest = await fetchRepoVersion(app.repoUrl);
-    if (!latest || (current && !isNewerVersion(latest, current))) continue;
-
-    const pulled = await new Promise(resolve => {
-      // Pull from the pinned origin only; never a URL taken from the request body.
-      const child = spawn("git", ["pull", "--ff-only"], { cwd: targetPath });
-      child.on("error", () => resolve(false));
-      child.on("close", code => resolve(code === 0));
-    });
-    if (pulled) {
-      count++;
-      app.version = readInstalledAppVersion(app.appId) || latest;
-      updated.push({ appId: app.appId, version: app.version });
-    }
+  const failed = [];
+  for (const { app, update } of found) {
+    if (await applyAppUpdate(app, update)) updated.push({ appId: app.appId, version: app.version });
+    else failed.push(app.appId);
   }
-  if (count > 0) fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
-  res.json({ success: true, count, updated });
+  if (updated.length) saveConfig();
+  res.json({ success: failed.length === 0, count: updated.length, updated, failed });
 });
 
-app.post("/api/store/publish", appIconUpload.single("iconFile"), (req, res) => {
-  try {
-    const { id, title, developer, desc, repoUrl, icon, eula } = req.body;
-    if (!id || !title || !developer || !desc || !repoUrl) {
-      return res.status(400).json({ success: false, error: "Missing required fields" });
+// --- STORE: SCREENSHOTS ---
+// A catalog entry may list its own screenshots. Otherwise they are read from the app's
+// GitHub repository: image files in screenshots/ (or .github/screenshots/), sorted by
+// name. Results are cached for an hour so browsing doesn't burn the GitHub API quota.
+const SCREENSHOT_EXT = /\.(png|jpe?g|webp|gif)$/i;
+const screenshotCache = new Map();
+
+async function fetchRepoScreenshots(repoUrl) {
+  const match = String(repoUrl || "").replace(/\.git$/, "").match(/^https:\/\/github\.com\/([^/]+)\/([^/?#]+)/i);
+  if (!match) return [];
+  const key = `${match[1]}/${match[2]}`.toLowerCase();
+  const cached = screenshotCache.get(key);
+  if (cached && Date.now() - cached.at < 60 * 60 * 1000) return cached.list;
+  let list = [];
+  for (const dir of ["screenshots", ".github/screenshots"]) {
+    try {
+      const r = await fetch(`https://api.github.com/repos/${match[1]}/${match[2]}/contents/${dir}`, {
+        headers: { Accept: "application/vnd.github+json", "User-Agent": "hyadeOS-Store" }
+      });
+      if (!r.ok) continue;
+      const items = await r.json();
+      if (!Array.isArray(items)) continue;
+      list = items
+        .filter(item => item && item.type === "file" && SCREENSHOT_EXT.test(item.name) && typeof item.download_url === "string")
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+        .slice(0, 10)
+        .map(item => item.download_url);
+      if (list.length) break;
+    } catch (e) { /* offline: no screenshots */ }
+  }
+  screenshotCache.set(key, { at: Date.now(), list });
+  return list;
+}
+
+// ?id= for a catalog app (its build for ?channel=), or ?repoUrl= to preview while submitting.
+app.get("/api/store/screenshots", async (req, res) => {
+  let repoUrl = "";
+  if (req.query.id) {
+    const entry = (await loadStoreCatalog({ refresh: false })).find(a => a.id === String(req.query.id));
+    if (!entry) return res.status(404).json({ success: false, error: "Unknown app" });
+    const variant = entry.variants.find(v => v.channel === storeChannel(req.query.channel)) || entry.variants[0];
+    const own = (variant && Array.isArray(variant.screenshots) && variant.screenshots.length && variant.screenshots) || entry.screenshots;
+    if (Array.isArray(own) && own.length) {
+      return res.json({ success: true, source: "catalog", screenshots: own.filter(u => typeof u === "string").slice(0, 10) });
     }
+    repoUrl = (variant && variant.repoUrl) || entry.repoUrl;
+  } else {
+    repoUrl = String(req.query.repoUrl || "");
+    if (!isAllowedRepoUrl(repoUrl)) return res.status(400).json({ success: false, error: "Not a GitHub repository" });
+  }
+  res.json({ success: true, source: "repo", screenshots: await fetchRepoScreenshots(repoUrl) });
+});
+
+// --- MODULES (Settings > Lab > Modules) ---
+// Modules live in system/modules/<id> (module.json + optional script and stylesheet) and are
+// loaded into the desktop by Chamomile (modules/chamomile/chamomile.js), in the order
+// resolveLoadOrder gives. Which ones are on, and where installed ones came from, is in
+// config.modules. Only the owner changes modules: they run with the desktop's full access.
+const MODULES_DIR = path.join(__dirname, "modules");
+const MODULE_CATALOG_URL = "https://raw.githubusercontent.com/hyadeOSS/module-catalog/main/modules.json";
+function moduleState() {
+  if (!config.modules || typeof config.modules !== "object") config.modules = {};
+  if (!config.modules.enabled || typeof config.modules.enabled !== "object") config.modules.enabled = {};
+  if (!config.modules.sources || typeof config.modules.sources !== "object") config.modules.sources = {};
+  return config.modules;
+}
+function readModules() {
+  let dirs = [];
+  try { dirs = fs.readdirSync(MODULES_DIR, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); } catch (e) {}
+  const out = [];
+  for (const dir of dirs) {
+    try {
+      const m = validateManifest(JSON.parse(fs.readFileSync(path.join(MODULES_DIR, dir, "module.json"), "utf8")));
+      if (m.id === dir) out.push(m);
+    } catch (e) { /* not a module, or a broken manifest: skipped */ }
+  }
+  const rank = m => (m.id === CORE_MODULE ? 0 : m.id === BASE_MODULE ? 1 : 2);
+  return out.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+// Modules need this device's email bound (Settings > About > Activation): if a module breaks
+// things, the account can still be recovered through that email. Switching modules off and
+// removing them always works, so they can be taken back.
+const modulesActivated = () => Boolean(config.verified && config.email);
+const ACTIVATION_NEEDED = "Bind your email to this device first (Settings > About > Activation) to use modules.";
+const ownerOnly = (req, res) => {
+  if (req.user && !req.user.owner) { res.status(403).json({ success: false, error: "Only the owner of this computer can change modules." }); return false; }
+  return true;
+};
+app.use("/modules", express.static(MODULES_DIR, { dotfiles: "deny", index: false }));
+app.get("/api/modules", requireAuthJson, (req, res) => {
+  const state = moduleState(), mods = readModules();
+  // Safe mode (switched on by hand, or after modules kept the desktop from starting): only the
+  // built-in modules load.
+  const enabledNow = state.safeMode
+    ? Object.fromEntries(mods.map(m => [m.id, BUILT_IN_MODULES.has(m.id) ? state.enabled[m.id] : false]))
+    : state.enabled;
+  const { load, blocked } = resolveLoadOrder(mods, enabledNow);
+  if (state.safeMode) mods.forEach(m => { if (!BUILT_IN_MODULES.has(m.id) && state.enabled[m.id] === true) blocked[m.id] = "Off while safe mode is on"; });
+  res.set("Cache-Control", "no-store");
+  res.json({ success: true, activated: modulesActivated(), bootInfo: state.bootInfo === true, safeMode: state.safeMode === true,
+    problem: state.problem || null, lastFailed: (state.boot && state.boot.failed) || [], modules: mods.map(m => {
+    const source = state.sources[m.id] || null;
+    return { ...m, builtIn: BUILT_IN_MODULES.has(m.id), core: m.id === CORE_MODULE,
+      official: BUILT_IN_MODULES.has(m.id) || (!!source && !isThirdPartyApp({ repoUrl: source })), repoUrl: source,
+      enabled: m.id === CORE_MODULE || (state.enabled[m.id] !== undefined ? state.enabled[m.id] === true : BUILT_IN_MODULES.has(m.id)),
+      loads: load.includes(m.id), order: load.indexOf(m.id), blockedReason: blocked[m.id] || null };
+  }) });
+});
+// Chamomile's startup reports (lib/module-boot.js): "start" before loading, "ok" once the
+// desktop has run fine for a while. Two broken startups in a row turn safe mode on.
+app.post("/api/modules/boot", (req, res) => {
+  const state = moduleState();
+  const result = recordBoot(state, { phase: req.body?.phase, load: req.body?.load, failed: req.body?.failed });
+  saveConfig();
+  res.json({ success: true, problem: result.problem });
+});
+// Settings that are not about one module: boot info and safe mode. Safe mode can always be
+// switched on; switching it off clears the startup problem notice.
+app.post("/api/modules/settings", (req, res) => {
+  if (!ownerOnly(req, res)) return;
+  const state = moduleState();
+  if (typeof req.body?.bootInfo === "boolean") state.bootInfo = req.body.bootInfo;
+  if (typeof req.body?.safeMode === "boolean") {
+    state.safeMode = req.body.safeMode;
+    if (!state.safeMode) delete state.problem;
+  }
+  if (req.body?.dismissProblem === true) delete state.problem;
+  saveConfig();
+  res.json({ success: true, bootInfo: state.bootInfo === true, safeMode: state.safeMode === true });
+});
+app.post("/api/modules/toggle", (req, res) => {
+  if (!ownerOnly(req, res)) return;
+  const id = String(req.body?.id || "");
+  if (id === CORE_MODULE) return res.status(400).json({ success: false, error: "Chamomile is always on." });
+  if (!readModules().some(m => m.id === id)) return res.status(404).json({ success: false, error: "No such module." });
+  if (req.body?.enabled === true && !modulesActivated()) return res.status(403).json({ success: false, error: ACTIVATION_NEEDED });
+  moduleState().enabled[id] = req.body?.enabled === true;
+  saveConfig();
+  res.json({ success: true });
+});
+app.post("/api/modules/install", async (req, res) => {
+  if (!ownerOnly(req, res)) return;
+  if (!modulesActivated()) return res.status(403).json({ success: false, error: ACTIVATION_NEEDED });
+  const repoUrl = String(req.body?.repoUrl || "").trim();
+  if (!isAllowedRepoUrl(repoUrl)) return res.status(400).json({ success: false, error: "Use an https://github.com/… repository link." });
+  const stage = path.join(os.tmpdir(), `hyadeos-module-${crypto.randomBytes(6).toString("hex")}`);
+  try {
+    await runGit(["clone", "--quiet", "--depth", "1", repoUrl, stage], os.tmpdir());
+    let manifest;
+    try { manifest = validateManifest(JSON.parse(fs.readFileSync(path.join(stage, "module.json"), "utf8"))); }
+    catch (e) { throw new Error(`This repository is not a hyadeOS module: ${e.message}`); }
+    if (BUILT_IN_MODULES.has(manifest.id)) throw new Error(`"${manifest.id}" is a built-in module and cannot be replaced.`);
+    for (const key of ["main", "style"]) {
+      if (manifest[key] && !fs.existsSync(path.join(stage, manifest[key]))) throw new Error(`module.json names ${manifest[key]}, which is not in the repository.`);
+    }
+    const dest = path.join(MODULES_DIR, manifest.id);
+    removeTree(dest);
+    fs.cpSync(stage, dest, { recursive: true, filter: src => !/[\\/]\.git([\\/]|$)/.test(src) });
+    const state = moduleState();
+    state.sources[manifest.id] = repoUrl;
+    state.enabled[manifest.id] = true;
+    saveConfig();
+    res.json({ success: true, module: manifest });
+  } catch (e) {
+    res.status(400).json({ success: false, error: e.message });
+  } finally {
+    try { removeTree(stage); } catch (e) {}
+  }
+});
+app.post("/api/modules/remove", (req, res) => {
+  if (!ownerOnly(req, res)) return;
+  const id = String(req.body?.id || "");
+  if (BUILT_IN_MODULES.has(id)) return res.status(400).json({ success: false, error: "Built-in modules cannot be removed." });
+  if (!MODULE_ID_RE.test(id) || !readModules().some(m => m.id === id)) return res.status(404).json({ success: false, error: "No such module." });
+  try { removeTree(path.join(MODULES_DIR, id)); } catch (e) { return res.status(500).json({ success: false, error: e.message }); }
+  const state = moduleState();
+  delete state.enabled[id]; delete state.sources[id];
+  saveConfig();
+  res.json({ success: true });
+});
+// The Module Workshop: a list kept in the hyadeOSS/module-catalog repository. Until that exists
+// (or offline) it answers available: false and Settings says so.
+app.get("/api/modules/catalog", requireAuthJson, async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const response = await fetch(MODULE_CATALOG_URL, { cache: "no-store" });
+    if (!response.ok) return res.json({ success: true, available: false });
+    const list = await response.json();
+    if (!Array.isArray(list)) return res.json({ success: true, available: false });
+    const modules = [];
+    for (const entry of list.slice(0, 500)) {
+      try {
+        const m = validateManifest(entry);
+        if (!isAllowedRepoUrl(entry.repoUrl)) continue;
+        modules.push({ ...m, repoUrl: entry.repoUrl, official: !isThirdPartyApp({ repoUrl: entry.repoUrl }) });
+      } catch (e) { /* skip a bad entry */ }
+    }
+    res.json({ success: true, available: true, modules });
+  } catch (e) {
+    res.json({ success: true, available: false, offline: true });
+  }
+});
+
+// --- STORE: PUBLISHING ---
+// Adds an app to this machine's catalog for the chosen source. The ID is the folder the
+// app installs into, so it follows the same rule as install (letters, digits, - and _).
+app.post("/api/store/publish", appIconUpload.fields([{ name: "iconFile", maxCount: 1 }, { name: "screenshotFiles", maxCount: 8 }]), (req, res) => {
+  const iconFile = req.files && req.files.iconFile && req.files.iconFile[0];
+  const shotFiles = (req.files && req.files.screenshotFiles) || [];
+  const discardUploads = () => [iconFile, ...shotFiles].forEach(file => { if (file) fs.rm(file.path, { force: true }, () => {}); });
+  const fail = (status, body) => { discardUploads(); return res.status(status).json(body); };
+  if (!canPublishApps(config)) return fail(403, { success: false, error: "Submitting apps needs Developer Options and ACode." });
+  try {
+    const field = (name, max) => (typeof req.body[name] === "string" ? req.body[name].trim().slice(0, max) : "");
+    const id = field("id", 64);
+    const title = field("title", 80);
+    const developer = field("developer", 80);
+    const desc = field("desc", 4000);
+    const repoUrl = field("repoUrl", 500);
+    const icon = field("icon", 300);
+    const eula = field("eula", 20000);
+    const channel = storeChannel(req.body.channel);
+
+    if (!id || !title || !developer || !desc || !repoUrl) {
+      return fail(400, { success: false, error: "Missing required fields" });
+    }
+    if (!isValidAppId(id)) return fail(400, { success: false, field: "id", error: "The ID can only use letters, digits, - and _" });
+    if (isBuiltInAppId(id)) return fail(409, { success: false, field: "id", error: `"${id}" is a built-in app` });
+    if (!isAllowedRepoUrl(repoUrl)) return fail(400, { success: false, field: "repoUrl", error: "Use an https github.com repository or raw .html link" });
 
     let iconPath = "📦";
-    if (req.file) {
-      iconPath = `/desktop/assets/${req.file.filename}`;
-    } else if (icon) {
-      iconPath = icon;
-    } else {
-      iconPath = getRawGithubUrl(repoUrl) || "📦";
-    }
+    if (iconFile) iconPath = `/desktop/assets/${iconFile.filename}`;
+    else if (icon) iconPath = icon;
+    else iconPath = getRawGithubUrl(repoUrl) || "📦";
 
     const newApp = { id, title, developer, desc, repoUrl, icon: iconPath };
     if (eula) newApp.eula = eula;
+    // Uploaded screenshots win; without any, the Store reads the repo's screenshots/ folder.
+    if (shotFiles.length) newApp.screenshots = shotFiles.map(file => `/desktop/assets/${file.filename}`);
 
-    let catalog = [];
-    if (fs.existsSync(localCatalogFile)) {
-      catalog = JSON.parse(fs.readFileSync(localCatalogFile, "utf8"));
-    }
-    
-    catalog = catalog.filter(a => a.id !== id);
+    const catalog = readLocalCatalog(channel).filter(a => a.id !== id);
     catalog.push(newApp);
-    
-    fs.writeFileSync(localCatalogFile, JSON.stringify(catalog, null, 2));
-    res.json({ success: true, app: newApp });
+    writeLocalCatalog(channel, catalog);
+    res.json({ success: true, app: { ...newApp, channel } });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -1952,6 +2379,7 @@ app.post("/api/store/install", async (req, res) => {
   // It accepts GitHub repos or direct file URLs, downloads the app bundle, and registers
   // it inside the desktop shell so it behaves like a native hyadeOS app.
   const { appId, title, icon, repoUrl } = req.body;
+  const channel = storeChannel(req.body.channel);
   if (!isValidAppId(appId)) return res.status(400).json({ success: false, error: "Invalid app ID" });
   if (isBuiltInAppId(appId)) return res.status(409).json({ success: false, error: `"${appId}" is a built-in app and cannot be replaced` });
   // SECURITY (A-07 adjacent): only install from an https github.com URL.
@@ -1989,7 +2417,6 @@ app.post("/api/store/install", async (req, res) => {
         const sourceHtml = path.join(absolutePath, "index.html");
         const targetHtml = path.join(__dirname, "desktop", "com.hyadeos.twm.html");
         if (fs.existsSync(sourceHtml)) fs.copyFileSync(sourceHtml, targetHtml);
-        fs.rmSync(path.join(__dirname, "desktop", LEGACY_TWM_FILE), { force: true }); // no duplicate from an older install
       } catch(e) { console.error("Could not copy tiles DE to root."); }
     }
 
@@ -1998,16 +2425,18 @@ app.post("/api/store/install", async (req, res) => {
     // upgrades later (see /api/store/check-upgrades).
     const installedVersion = readInstalledAppVersion(appId);
     // Tiles is a desktop, not an app: it lives in desktop/ only, never in desktop/apps.
-    if (appId === "tiles") fs.rmSync(absolutePath, { recursive: true, force: true });
+    if (appId === "tiles") removeTree(absolutePath);
     const existing = config.installedApps.find(app => app.appId === appId);
     if (existing) {
       existing.repoUrl = repoUrl;
-      if (installedVersion) existing.version = installedVersion;
+      existing.channel = channel;
+      existing.version = installedVersion || null;
+      existing.updatedAt = new Date().toISOString();
     } else {
-      config.installedApps.push({ appId, title, icon: localIconPath, url: relativeUrl, repoUrl, version: installedVersion || null });
+      config.installedApps.push({ appId, title, icon: localIconPath, url: relativeUrl, repoUrl, channel, version: installedVersion || null, installedAt: new Date().toISOString() });
     }
-    fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
-    res.json({ success: true, message: "Installation complete" });
+    saveConfig();
+    res.json({ success: true, message: "Installation complete", channel, version: installedVersion || null });
   }
 
   const isSingleFile = !repoUrl.endsWith(".git");
@@ -2027,7 +2456,7 @@ app.post("/api/store/install", async (req, res) => {
       return res.status(500).json({ success: false, error: "Download failed" });
     }
   } else {
-    if (fs.existsSync(absolutePath)) fs.rmSync(absolutePath, { recursive: true, force: true });
+    if (fs.existsSync(absolutePath)) removeTree(absolutePath);
     const git = spawn('git', ['clone', '--progress', '--depth', '1', repoUrl, absolutePath]);
 
     git.stderr.on('data', (data) => {
@@ -2066,11 +2495,11 @@ app.post("/api/store/sideload", (req, res) => {
   try {
     if (stats.isDirectory()) {
       if (!fs.existsSync(path.join(resolved.realPath, "index.html"))) return res.status(400).json({ success: false, error: `${sourcePath} has no index.html` });
-      fs.rmSync(target, { recursive: true, force: true });
+      removeTree(target);
       fs.cpSync(resolved.realPath, target, { recursive: true, filter: source => !/[\\/](\.git|node_modules)([\\/]|$)/.test(source) });
     } else {
       if (!/\.html?$/i.test(resolved.realPath)) return res.status(400).json({ success: false, error: "Choose a folder with an index.html, or an .html file" });
-      fs.rmSync(target, { recursive: true, force: true });
+      removeTree(target);
       fs.mkdirSync(target, { recursive: true });
       fs.copyFileSync(resolved.realPath, path.join(target, "index.html"));
     }
@@ -2092,7 +2521,7 @@ app.post("/api/store/sideload", (req, res) => {
   const version = readInstalledAppVersion(appId);
   if (existing) Object.assign(existing, { title: appTitle, icon: appIcon, repoUrl, version: version || null });
   else config.installedApps.push({ appId, title: appTitle, icon: appIcon, url: `apps/${appId}/index.html`, repoUrl, version: version || null });
-  fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+  saveConfig();
   res.json({ success: true, app: { appId, title: appTitle, icon: appIcon, url: `apps/${appId}/index.html` }, updated: !!existing });
 });
 
@@ -2102,18 +2531,16 @@ app.post("/api/store/uninstall", (req, res) => {
   if (isBuiltInAppId(appId)) return res.status(409).json({ success: false, error: `"${appId}" is a built-in app and cannot be removed` });
 
   const targetPath = path.join(__dirname, "desktop/apps", appId);
-  if (fs.existsSync(targetPath)) fs.rmSync(targetPath, { recursive: true, force: true });
+  if (fs.existsSync(targetPath)) removeTree(targetPath);
 
   if (appId === "tiles") {
     const rootPath = path.join(__dirname, "desktop", "com.hyadeos.twm.html");
     if (fs.existsSync(rootPath)) fs.unlinkSync(rootPath);
-    const legacyPath = path.join(__dirname, "desktop", LEGACY_TWM_FILE);
-    if (fs.existsSync(legacyPath)) fs.unlinkSync(legacyPath);
   }
 
   if (config.installedApps) {
     config.installedApps = config.installedApps.filter(app => app.appId !== appId);
-    fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+    saveConfig();
   }
   res.json({ success: true, message: "App removed" });
 });
@@ -2358,7 +2785,7 @@ app.get("/api/rules/enabled", (req, res) => { res.json({ enabled: config.rulesEn
 app.post("/api/rules/enabled", (req, res) => {
   if (typeof req.body.enabled !== "boolean") return res.status(400).json({ success: false, error: "enabled must be a boolean" });
   config.rulesEnabled = req.body.enabled;
-  fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+  saveConfig();
   res.json({ success: true, enabled: config.rulesEnabled });
 });
 
@@ -2369,7 +2796,7 @@ app.post("/api/rules/save", (req, res) => {
   Object.keys(batteryRuleState).forEach(id => { if (!ids.has(Number(id))) delete batteryRuleState[id]; });
   startupRulesRun.forEach(id => { if (!ids.has(id)) startupRulesRun.delete(id); });
   config.rules = req.body.rules;
-  fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+  saveConfig();
   res.json({ success: true });
 });
 
@@ -2427,13 +2854,13 @@ function executeRuleAction(action, params) {
     case 'power-mode':
       if (params && params.mode) {
         config.quickSettings.powerMode = params.mode;
-        fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+        saveConfig();
       }
       break;
     case 'dnd':
       if (params !== undefined) {
         config.quickSettings.dnd = typeof params === 'object' ? !!params.dnd : !!params;
-        fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
+        saveConfig();
       }
       break;
     case 'shutdown': {
@@ -2478,6 +2905,12 @@ setInterval(() => {
 
 
 // --- SANDBOX VM ENGINE ---
+// Each VM lives in desktop/apps/sandbox/<vmId>/ with:
+//   disk/                 the extracted hyadeOS image (must contain a server.js)
+//   snapshots/<id>/disk/  full copies of disk/, plus meta.json { name, createdAt }
+// The guest runs as a separate `node` process on its own port. Its options (memory, port,
+// env, auto-restart) are sent by the Sandbox app with every start and kept here for restarts.
+const net = require("net");
 const sandboxBaseDir = path.join(__dirname, "desktop/apps/sandbox");
 // SECURITY (C-06): vmId is used to build filesystem paths and then code is executed
 // from the resulting directory. Without validation a value like "../../.." escapes
@@ -2485,8 +2918,17 @@ const sandboxBaseDir = path.join(__dirname, "desktop/apps/sandbox");
 function isValidVmId(vmId) {
   return typeof vmId === 'string' && /^[a-zA-Z0-9_-]+$/.test(vmId);
 }
-const activeVMs = {}; 
-let currentSandboxPort = 3001;
+const activeVMs = {};   // vmId -> { process, port, config, startedAt, restarts, stopping }
+const vmExits = {};     // vmId -> { code, at, crashed } for the last time a guest ended
+const vmLogs = {};      // vmId -> { seq, lines: [{ n, t, s, text }] }
+const SANDBOX_LOG_LINES = 1000;
+const SANDBOX_PORT_FIRST = PORT + 10;
+const SANDBOX_RESERVED_PORTS = new Set([PORT, APPS_PORT]);
+const SANDBOX_MEMORY_MB = [0, 256, 512, 1024, 2048, 4096, 8192];
+
+const vmDiskDir = vmId => path.join(sandboxBaseDir, vmId, "disk");
+const vmSnapshotsDir = vmId => path.join(sandboxBaseDir, vmId, "snapshots");
+const psQuote = value => `'${String(value).replace(/'/g, "''")}'`;
 
 function findServerJs(dir) {
   if (!fs.existsSync(dir)) return null;
@@ -2496,11 +2938,180 @@ function findServerJs(dir) {
     let files = fs.readdirSync(current);
     for (let f of files) {
        let fullPath = path.join(current, f);
+       if (f === 'node_modules') continue;
        if (fs.statSync(fullPath).isDirectory()) { queue.push(fullPath); }
        else if (f === 'server.js') { return fullPath; }
     }
   }
   return null;
+}
+
+async function dirSize(dir) {
+  let total = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const current = stack.pop();
+    let entries;
+    try { entries = await fs.promises.readdir(current, { withFileTypes: true }); } catch (e) { continue; }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile()) { try { total += (await fs.promises.stat(full)).size; } catch (e) {} }
+    }
+  }
+  return total;
+}
+
+function vmLog(vmId, stream, chunk) {
+  const log = vmLogs[vmId] || (vmLogs[vmId] = { seq: 0, lines: [] });
+  String(chunk).split(/\r?\n/).forEach(text => {
+    if (!text && stream !== 'sys') return;
+    log.lines.push({ n: ++log.seq, t: Date.now(), s: stream, text: text.slice(0, 4000) });
+  });
+  if (log.lines.length > SANDBOX_LOG_LINES) log.lines.splice(0, log.lines.length - SANDBOX_LOG_LINES);
+}
+
+function isPortFree(port) {
+  return new Promise(resolve => {
+    const probe = net.createServer();
+    probe.once('error', () => resolve(false));
+    probe.once('listening', () => probe.close(() => resolve(true)));
+    probe.listen(port);
+  });
+}
+
+function isPortListening(port) {
+  return new Promise(resolve => {
+    const socket = net.connect({ port, host: '127.0.0.1' });
+    const done = ok => { socket.destroy(); resolve(ok); };
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+    socket.setTimeout(500, () => done(false));
+  });
+}
+
+const portTakenByVm = (port, exceptVmId) =>
+  Object.keys(activeVMs).some(id => id !== exceptVmId && activeVMs[id].port === port);
+
+async function pickSandboxPort(vmId, wanted) {
+  if (wanted) {
+    if (SANDBOX_RESERVED_PORTS.has(wanted)) throw new Error(`Port ${wanted} is used by hyadeOS itself.`);
+    if (portTakenByVm(wanted, vmId)) throw new Error(`Port ${wanted} is already used by another sandbox.`);
+    if (!(await isPortFree(wanted))) throw new Error(`Port ${wanted} is already in use on this PC.`);
+    return wanted;
+  }
+  for (let port = SANDBOX_PORT_FIRST; port < SANDBOX_PORT_FIRST + 500; port++) {
+    if (SANDBOX_RESERVED_PORTS.has(port) || portTakenByVm(port, vmId)) continue;
+    if (await isPortFree(port)) return port;
+  }
+  throw new Error("No free port was found for the sandbox.");
+}
+
+// Only the options the backend can enforce, clamped to sane values.
+function normalizeVmConfig(raw) {
+  const cfg = raw && typeof raw === 'object' ? raw : {};
+  const memoryMB = SANDBOX_MEMORY_MB.includes(Number(cfg.memoryMB)) ? Number(cfg.memoryMB) : 0;
+  const port = Number(cfg.port);
+  const env = {};
+  if (cfg.env && typeof cfg.env === 'object') {
+    Object.keys(cfg.env).slice(0, 50).forEach(key => {
+      if (/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key) && key !== 'PORT') env[key] = String(cfg.env[key]).slice(0, 2000);
+    });
+  }
+  return {
+    memoryMB,
+    port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 0,
+    autoRestart: !!cfg.autoRestart,
+    env
+  };
+}
+
+function killVmProcess(vm) {
+  if (!vm || !vm.process) return;
+  vm.stopping = true;
+  const pid = vm.process.pid;
+  if (process.platform === 'win32' && pid) {
+    // The guest OS starts helpers of its own; take the whole tree down.
+    exec(`taskkill /pid ${pid} /T /F`, () => {});
+  } else {
+    try { vm.process.kill(); } catch (e) {}
+  }
+}
+
+async function startVm(vmId, config, restarts = 0) {
+  const targetServerJs = findServerJs(vmDiskDir(vmId));
+  if (!targetServerJs) throw new Error("No system kernel (server.js) found in this virtual disk.");
+
+  const port = await pickSandboxPort(vmId, config.port);
+  const vmCwd = path.dirname(targetServerJs);
+  const wrapperCode = `
+    const http = require('http');
+    const originalListen = http.Server.prototype.listen;
+    http.Server.prototype.listen = function(...args) {
+      if (typeof args[0] === 'number') {
+        args[0] = ${port};
+      } else if (typeof args[0] === 'object' && args[0] !== null && args[0].port) {
+        args[0].port = ${port};
+      }
+      return originalListen.apply(this, args);
+    };
+    require('./server.js');
+  `;
+  fs.writeFileSync(path.join(vmCwd, 'sandbox-wrapper.js'), wrapperCode);
+
+  const args = [];
+  if (config.memoryMB) args.push(`--max-old-space-size=${config.memoryMB}`);
+  args.push('sandbox-wrapper.js');
+
+  vmLog(vmId, 'sys', `Starting guest on port ${port}${config.memoryMB ? ` with ${config.memoryMB} MB of memory` : ''}…`);
+  const p = spawn('node', args, {
+    cwd: vmCwd,
+    env: { ...process.env, ...config.env, PORT: String(port), HYADEOS_PORT: String(port), HYADEOS_SANDBOX: '1', HYADEOS_SANDBOX_PARENT: `http://127.0.0.1:${PORT} http://localhost:${PORT}` }
+  });
+  const vm = { process: p, port, config, startedAt: Date.now(), restarts, stopping: false };
+  activeVMs[vmId] = vm;
+  delete vmExits[vmId];
+
+  p.stdout.on('data', chunk => vmLog(vmId, 'out', chunk));
+  p.stderr.on('data', chunk => vmLog(vmId, 'err', chunk));
+  p.on('error', err => vmLog(vmId, 'sys', `Could not start the guest: ${err.message}`));
+  p.on('exit', code => {
+    if (activeVMs[vmId] === vm) delete activeVMs[vmId];
+    const crashed = !vm.stopping && code !== 0;
+    vmExits[vmId] = { code, at: Date.now(), crashed };
+    vmLog(vmId, 'sys', vm.stopping ? 'Guest shut down.' : `Guest exited with code ${code}.`);
+    // Give up after a few quick crashes in a row so a broken disk can't loop forever.
+    const ranLong = Date.now() - vm.startedAt > 60000;
+    const nextRestarts = ranLong ? 0 : restarts + 1;
+    if (crashed && config.autoRestart && nextRestarts <= 3 && !activeVMs[vmId]) {
+      vmLog(vmId, 'sys', `Restarting automatically (${nextRestarts}/3)…`);
+      setTimeout(() => {
+        if (!activeVMs[vmId]) startVm(vmId, config, nextRestarts).catch(err => vmLog(vmId, 'sys', err.message));
+      }, 2000);
+    }
+  });
+
+  // Wait until the guest actually answers, so the app doesn't show a connection error.
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    if (activeVMs[vmId] !== vm) {
+      const tail = (vmLogs[vmId]?.lines || []).filter(l => l.s === 'err').slice(-3).map(l => l.text).join('\n');
+      throw new Error(`The guest stopped while booting.${tail ? '\n\n' + tail : ''}`);
+    }
+    if (await isPortListening(port)) break;
+    await new Promise(r => setTimeout(r, 250));
+  }
+  return vm;
+}
+
+function stopVm(vmId) {
+  return new Promise(resolve => {
+    const vm = activeVMs[vmId];
+    if (!vm) return resolve();
+    const timer = setTimeout(resolve, 5000);
+    vm.process.once('exit', () => { clearTimeout(timer); resolve(); });
+    killVmProcess(vm);
+  });
 }
 
 const sandboxUpload = multer({
@@ -2514,6 +3125,63 @@ const sandboxUpload = multer({
   })
 });
 
+// Totals from a zip's central directory, so extraction progress has something to count against.
+function zipTotals(zipPath) {
+  try {
+    const fd = fs.openSync(zipPath, 'r');
+    const size = fs.fstatSync(fd).size;
+    const tailLen = Math.min(size, 65557);
+    const tail = Buffer.alloc(tailLen);
+    fs.readSync(fd, tail, 0, tailLen, size - tailLen);
+    let eocd = -1;
+    for (let i = tailLen - 22; i >= 0; i--) if (tail.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) { fs.closeSync(fd); return null; }
+    const cdSize = tail.readUInt32LE(eocd + 12), cdOffset = tail.readUInt32LE(eocd + 16);
+    if (cdSize === 0xffffffff || cdOffset === 0xffffffff) { fs.closeSync(fd); return null; } // zip64: skip totals
+    const cd = Buffer.alloc(cdSize);
+    fs.readSync(fd, cd, 0, cdSize, cdOffset);
+    fs.closeSync(fd);
+    let files = 0, bytes = 0, p = 0;
+    while (p + 46 <= cd.length && cd.readUInt32LE(p) === 0x02014b50) {
+      const nameLen = cd.readUInt16LE(p + 28), extraLen = cd.readUInt16LE(p + 30), commentLen = cd.readUInt16LE(p + 32);
+      const name = cd.toString('utf8', p + 46, p + 46 + nameLen);
+      if (!name.endsWith('/')) { files++; bytes += cd.readUInt32LE(p + 24); }
+      p += 46 + nameLen + extraLen + commentLen;
+    }
+    return { files, bytes };
+  } catch (e) { return null; }
+}
+
+const sandboxMounts = {}; // vmId -> { name, totals, startedAt, measuring, done, bytes }
+const windowsTar = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\Windows', 'System32', 'tar.exe') : null;
+
+function extractZip(zipPath, dest, cb) {
+  if (process.platform !== 'win32') return exec(`unzip -o -q "${zipPath}" -d "${dest}"`, { maxBuffer: 16 * 1024 * 1024 }, cb);
+  const expand = () => exec(`powershell.exe -nologo -noprofile -command "Expand-Archive -LiteralPath ${psQuote(zipPath)} -DestinationPath ${psQuote(dest)} -Force"`, cb);
+  // Windows' own bsdtar reads zips and is many times faster than Expand-Archive.
+  if (!fs.existsSync(windowsTar)) return expand();
+  const t = spawn(windowsTar, ['-x', '-f', zipPath, '-C', dest]);
+  t.on('error', expand);
+  t.on('exit', code => code === 0 ? cb(null) : (fs.rmSync(dest, { recursive: true, force: true }), fs.mkdirSync(dest, { recursive: true }), expand()));
+}
+
+app.get("/api/sandbox/mount-progress", async (req, res) => {
+  const vmId = req.query.vmId;
+  if (!isValidVmId(vmId)) return res.status(400).json({ success: false, error: "Invalid VM ID." });
+  const m = sandboxMounts[vmId];
+  if (!m) return res.json({ success: true, active: false });
+  if (!m.measuring) {
+    m.measuring = true;
+    try { m.bytes = await dirSize(vmDiskDir(vmId)); } finally { m.measuring = false; }
+  }
+  const total = m.totals ? m.totals.bytes : 0;
+  res.json({
+    success: true, active: true, name: m.name,
+    extractedBytes: m.bytes || 0, totalBytes: total, totalFiles: m.totals ? m.totals.files : 0,
+    percent: total ? Math.min(99, Math.round((m.bytes || 0) / total * 100)) : null
+  });
+});
+
 app.post("/api/sandbox/upload", sandboxUpload.single("vmZip"), (req, res) => {
   if (!req.file) return res.status(400).json({ success: false, error: "No file uploaded" });
   
@@ -2522,98 +3190,79 @@ app.post("/api/sandbox/upload", sandboxUpload.single("vmZip"), (req, res) => {
     fs.unlinkSync(req.file.path);
     return res.status(400).json({ success: false, error: "Valid Virtual Machine ID is required." });
   }
+  if (activeVMs[vmId] || sandboxMounts[vmId]) {
+    fs.unlinkSync(req.file.path);
+    return res.status(409).json({ success: false, error: activeVMs[vmId] ? "Shut down the sandbox before mounting another disk." : "A disk is already being mounted." });
+  }
 
-  const vmDisk = path.join(sandboxBaseDir, vmId, "disk");
-  
+  const vmDisk = vmDiskDir(vmId);
   if (fs.existsSync(vmDisk)) fs.rmSync(vmDisk, { recursive: true, force: true });
   fs.mkdirSync(vmDisk, { recursive: true });
 
   const zipPath = req.file.path;
-  
-  let extractCmd = "";
-  if (process.platform === "win32") {
-    extractCmd = `powershell.exe -nologo -noprofile -command "Expand-Archive -Path '${zipPath}' -DestinationPath '${vmDisk}' -Force"`;
-  } else {
-    extractCmd = `unzip -o "${zipPath}" -d "${vmDisk}"`;
-  }
+  sandboxMounts[vmId] = { name: req.file.originalname || 'disk.zip', totals: zipTotals(zipPath), startedAt: Date.now(), bytes: 0 };
+  vmLog(vmId, 'sys', `Extracting ${sandboxMounts[vmId].name}…`);
 
-  exec(extractCmd, (err, stdout, stderr) => {
+  extractZip(zipPath, vmDisk, err => {
+    delete sandboxMounts[vmId];
     if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath); 
-    
     if (err) {
-      console.error("Extraction error:", err.message || stderr);
-      return res.status(500).json({ 
-        success: false, 
-        error: "Failed to extract zip file. Check backend console for details." 
-      });
+      console.error("Extraction error:", err.message);
+      vmLog(vmId, 'sys', `Couldn't extract the disk: ${err.message}`);
+      return res.status(500).json({ success: false, error: "Failed to extract zip file. Check the console for details." });
     }
-    
+    vmLog(vmId, 'sys', `Mounted ${req.file.originalname || 'a new disk'}.`);
+    if (!findServerJs(vmDisk)) {
+      return res.json({ success: true, warning: "The disk was mounted, but no server.js was found in it, so it won't boot." });
+    }
     res.json({ success: true, message: "VM Disk ready." });
   });
 });
 
-app.post("/api/sandbox/start", (req, res) => {
+app.post("/api/sandbox/start", async (req, res) => {
   const vmId = req.body.vmId;
   if (!isValidVmId(vmId)) return res.status(400).json({ success: false, error: "Invalid VM ID." });
-
   if (activeVMs[vmId]) return res.json({ success: true, running: true, port: activeVMs[vmId].port });
-  
-  const vmDisk = path.join(sandboxBaseDir, vmId, "disk");
-  const targetServerJs = findServerJs(vmDisk);
-  
-  if (!targetServerJs) {
-    return res.status(404).json({ success: false, error: "No system kernel (server.js) found in this virtual disk." });
+  try {
+    const vm = await startVm(vmId, normalizeVmConfig(req.body.config));
+    res.json({ success: true, running: true, port: vm.port });
+  } catch (err) {
+    vmLog(vmId, 'sys', err.message);
+    res.status(400).json({ success: false, error: err.message });
   }
-
-  const vmCwd = path.dirname(targetServerJs);
-  const wrapperPath = path.join(vmCwd, 'sandbox-wrapper.js');
-  const assignPort = currentSandboxPort++; 
-
-  const wrapperCode = `
-    const http = require('http');
-    const originalListen = http.Server.prototype.listen;
-    http.Server.prototype.listen = function(...args) {
-      if (typeof args[0] === 'number') {
-        args[0] = ${assignPort};
-      } else if (typeof args[0] === 'object' && args[0] !== null && args[0].port) {
-        args[0].port = ${assignPort};
-      }
-      return originalListen.apply(this, args);
-    };
-    require('./server.js');
-  `;
-  
-  fs.writeFileSync(wrapperPath, wrapperCode);
-
-  const p = spawn('node', ['sandbox-wrapper.js'], { 
-     cwd: vmCwd,
-     env: { ...process.env, PORT: assignPort }
-  });
-  
-  activeVMs[vmId] = { process: p, port: assignPort };
-
-  p.on('exit', () => { delete activeVMs[vmId]; });
-  
-  setTimeout(() => res.json({ success: true, running: true, port: assignPort }), 1000);
 });
 
-app.post("/api/sandbox/stop", (req, res) => {
+app.post("/api/sandbox/restart", async (req, res) => {
   const vmId = req.body.vmId;
-  if (vmId && activeVMs[vmId]) {
-    activeVMs[vmId].process.kill();
-    delete activeVMs[vmId];
+  if (!isValidVmId(vmId)) return res.status(400).json({ success: false, error: "Invalid VM ID." });
+  const config = req.body.config ? normalizeVmConfig(req.body.config) : (activeVMs[vmId]?.config || normalizeVmConfig({}));
+  // Catch a port that can never work before taking the running guest down.
+  if (config.port && (SANDBOX_RESERVED_PORTS.has(config.port) || portTakenByVm(config.port, vmId))) {
+    return res.status(400).json({ success: false, error: `Port ${config.port} is already used by hyadeOS or another sandbox.` });
   }
+  await stopVm(vmId);
+  try {
+    const vm = await startVm(vmId, config);
+    res.json({ success: true, running: true, port: vm.port });
+  } catch (err) {
+    vmLog(vmId, 'sys', err.message);
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post("/api/sandbox/stop", async (req, res) => {
+  const vmId = req.body.vmId;
+  if (isValidVmId(vmId)) await stopVm(vmId);
   res.json({ success: true, running: false });
 });
 
-app.post("/api/sandbox/delete", (req, res) => {
+app.post("/api/sandbox/delete", async (req, res) => {
   const vmId = req.body.vmId;
   if (!isValidVmId(vmId)) return res.status(400).json({ success: false, error: "Invalid VM ID." });
 
-  if (activeVMs[vmId]) {
-    activeVMs[vmId].process.kill();
-    delete activeVMs[vmId];
-  }
+  await stopVm(vmId);
+  delete vmLogs[vmId];
+  delete vmExits[vmId];
 
   const vmFolder = path.join(sandboxBaseDir, vmId);
   if (fs.existsSync(vmFolder)) {
@@ -2626,9 +3275,112 @@ app.post("/api/sandbox/delete", (req, res) => {
 app.get("/api/sandbox/status", (req, res) => {
   const statusMap = {};
   Object.keys(activeVMs).forEach(id => {
-    statusMap[id] = { running: true, port: activeVMs[id].port };
+    const vm = activeVMs[id];
+    statusMap[id] = { running: true, port: vm.port, startedAt: vm.startedAt, memoryMB: vm.config.memoryMB, pid: vm.process.pid };
   });
-  res.json({ active: statusMap });
+  res.json({ active: statusMap, exits: vmExits });
+});
+
+app.get("/api/sandbox/logs", (req, res) => {
+  const vmId = req.query.vmId;
+  if (!isValidVmId(vmId)) return res.status(400).json({ success: false, error: "Invalid VM ID." });
+  const after = Number(req.query.after) || 0;
+  const log = vmLogs[vmId] || { seq: 0, lines: [] };
+  res.json({ success: true, seq: log.seq, lines: log.lines.filter(l => l.n > after) });
+});
+
+app.post("/api/sandbox/logs/clear", (req, res) => {
+  const vmId = req.body.vmId;
+  if (!isValidVmId(vmId)) return res.status(400).json({ success: false, error: "Invalid VM ID." });
+  if (vmLogs[vmId]) vmLogs[vmId].lines = [];
+  res.json({ success: true });
+});
+
+async function listSnapshots(vmId) {
+  const dir = vmSnapshotsDir(vmId);
+  if (!fs.existsSync(dir)) return [];
+  const out = [];
+  for (const id of fs.readdirSync(dir)) {
+    if (!isValidVmId(id)) continue;
+    let meta = {};
+    try { meta = JSON.parse(fs.readFileSync(path.join(dir, id, 'meta.json'), 'utf8')); } catch (e) {}
+    out.push({ id, name: meta.name || id, createdAt: meta.createdAt || 0, bytes: meta.bytes || 0 });
+  }
+  return out.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+app.get("/api/sandbox/info", async (req, res) => {
+  const vmId = req.query.vmId;
+  if (!isValidVmId(vmId)) return res.status(400).json({ success: false, error: "Invalid VM ID." });
+  const disk = vmDiskDir(vmId);
+  const hasDisk = fs.existsSync(disk);
+  res.json({
+    success: true,
+    hasDisk,
+    kernelFound: hasDisk && !!findServerJs(disk),
+    diskBytes: hasDisk ? await dirSize(disk) : 0,
+    snapshots: await listSnapshots(vmId)
+  });
+});
+
+app.post("/api/sandbox/snapshot", async (req, res) => {
+  const vmId = req.body.vmId;
+  if (!isValidVmId(vmId)) return res.status(400).json({ success: false, error: "Invalid VM ID." });
+  const disk = vmDiskDir(vmId);
+  if (!fs.existsSync(disk)) return res.status(404).json({ success: false, error: "This sandbox has no disk to snapshot." });
+  const id = `snap_${Date.now()}`;
+  const target = path.join(vmSnapshotsDir(vmId), id);
+  try {
+    await fs.promises.cp(disk, path.join(target, 'disk'), { recursive: true });
+    const name = String(req.body.name || '').trim().slice(0, 80) || new Date().toLocaleString();
+    const meta = { name, createdAt: Date.now(), bytes: await dirSize(path.join(target, 'disk')) };
+    fs.writeFileSync(path.join(target, 'meta.json'), JSON.stringify(meta));
+    vmLog(vmId, 'sys', `Snapshot "${name}" taken.`);
+    res.json({ success: true, snapshot: { id, ...meta } });
+  } catch (err) {
+    fs.rmSync(target, { recursive: true, force: true });
+    res.status(500).json({ success: false, error: `Couldn't take the snapshot: ${err.message}` });
+  }
+});
+
+app.post("/api/sandbox/snapshot/restore", async (req, res) => {
+  const { vmId, snapshotId } = req.body;
+  if (!isValidVmId(vmId) || !isValidVmId(snapshotId)) return res.status(400).json({ success: false, error: "Invalid ID." });
+  if (activeVMs[vmId]) return res.status(409).json({ success: false, error: "Shut down the sandbox before restoring a snapshot." });
+  const source = path.join(vmSnapshotsDir(vmId), snapshotId, 'disk');
+  if (!fs.existsSync(source)) return res.status(404).json({ success: false, error: "That snapshot doesn't exist anymore." });
+  const disk = vmDiskDir(vmId);
+  try {
+    fs.rmSync(disk, { recursive: true, force: true });
+    await fs.promises.cp(source, disk, { recursive: true });
+    vmLog(vmId, 'sys', 'Disk restored from a snapshot.');
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ success: false, error: `Couldn't restore the snapshot: ${err.message}` });
+  }
+});
+
+app.post("/api/sandbox/snapshot/delete", (req, res) => {
+  const { vmId, snapshotId } = req.body;
+  if (!isValidVmId(vmId) || !isValidVmId(snapshotId)) return res.status(400).json({ success: false, error: "Invalid ID." });
+  fs.rmSync(path.join(vmSnapshotsDir(vmId), snapshotId), { recursive: true, force: true });
+  res.json({ success: true });
+});
+
+app.get("/api/sandbox/export", (req, res) => {
+  const vmId = req.query.vmId;
+  if (!isValidVmId(vmId)) return res.status(400).json({ success: false, error: "Invalid VM ID." });
+  const disk = vmDiskDir(vmId);
+  if (!fs.existsSync(disk)) return res.status(404).json({ success: false, error: "This sandbox has no disk." });
+  const zipPath = path.join(os.tmpdir(), `hyadeos-sandbox-${vmId}-${Date.now()}.zip`);
+  const cmd = process.platform === 'win32'
+    ? `powershell.exe -nologo -noprofile -command "Compress-Archive -Path ${psQuote(path.join(disk, '*'))} -DestinationPath ${psQuote(zipPath)} -Force"`
+    : `cd "${disk}" && zip -r -q "${zipPath}" .`;
+  exec(cmd, { maxBuffer: 16 * 1024 * 1024 }, err => {
+    if (err || !fs.existsSync(zipPath)) return res.status(500).json({ success: false, error: "Couldn't export the disk." });
+    const name = String(req.query.name || vmId).replace(/[^\w .-]/g, '').trim() || vmId;
+    res.download(zipPath, `${name}.zip`, () => fs.rm(zipPath, { force: true }, () => {}));
+  });
 });
 
 // --- SYSTEM & OTA UPDATES ---
@@ -2730,9 +3482,9 @@ function validateSotaManifest(manifest) {
   return manifest;
 }
 
-function readInstalledSotaVersions() {
-  const installedPath = path.join(__dirname, "sota-installed.json");
-  return validateSotaManifest(JSON.parse(fs.readFileSync(installedPath, "utf8")));
+// `latest` is used when this install has no record yet (see lib/sota-state.js).
+function readInstalledSotaVersions(latest) {
+  return validateSotaManifest(readSotaState(path.join(__dirname, "sota-installed.json"), latest));
 }
 
 async function fetchSotaManifest() {
@@ -2943,7 +3695,7 @@ function launchServerReplacement(stagePath, serverMode) {
     const target = path.join(root, "server.js");
     const backup = path.join(root, ".server.js.update-backup");
     const temporary = path.join(root, ".server.js.update-temp");
-    const updateMarker = process.env.HYADEOS_UPDATE_MARKER || process.env.HYADEOSS_UPDATE_MARKER; // HYADEOSS_*: legacy name
+    const updateMarker = process.env.HYADEOS_UPDATE_MARKER;
     const writeUpdateResult = result => {
       if (!updateMarker) return;
       const markerTemp = updateMarker + ".tmp";
@@ -2967,7 +3719,7 @@ function launchServerReplacement(stagePath, serverMode) {
         if (fs.existsSync(backup)) fs.renameSync(backup, target);
         throw error;
       }
-      if ((process.env.HYADEOS_MANAGED_BACKEND || process.env.HYADEOSS_MANAGED_BACKEND) !== "1") { // HYADEOSS_*: legacy name
+      if (process.env.HYADEOS_MANAGED_BACKEND !== "1") {
         const backend = spawn(process.execPath, [target], {
           cwd: root, detached: true, stdio: "ignore", windowsHide: true
         });
@@ -2978,7 +3730,8 @@ function launchServerReplacement(stagePath, serverMode) {
         backend.unref();
       }
       if (fs.existsSync(backup)) fs.rmSync(backup, { force: true });
-      fs.rmSync(stage, { recursive: true, force: true });
+      // The update worked even if the download cannot be deleted now: the next download clears it.
+      try { require(${JSON.stringify(path.join(__dirname, "lib", "remove-tree.js"))}).removeTree(stage); } catch (cleanupError) {}
       writeUpdateResult({ success: true });
     })().catch(error => {
       let restoreError = null;
@@ -3046,7 +3799,7 @@ function getBuildDate() {
   return buildDateCache.value;
 }
 
-const HYADEOS_KERNEL = "1.0-wuhuaguo-mst (node)";
+const HYADEOS_KERNEL = "3.12-std (node)";
 const HYADEOS_ENGINE = "Lilium Engine";
 app.get("/api/system/about", (req, res) => {
   let version = "1.0.0";
@@ -3064,7 +3817,7 @@ app.get('/api/system/check-update', async (req, res) => {
       : "1.0.0";
       
     const channel = getUpdateChannel();
-    const remoteUrl = `https://raw.githubusercontent.com/hyadeOS/${channel}/main/version.json?t=${Date.now()}`; 
+    const remoteUrl = `https://raw.githubusercontent.com/hyadeOSS/${channel}/main/version.json?t=${Date.now()}`; 
     const response = await fetch(remoteUrl);
     
     if (!response.ok) {
@@ -3083,7 +3836,7 @@ app.get('/api/system/check-update', async (req, res) => {
     const channelSwitched = installedChannel !== channel && remote.version !== local;
     res.json(
       (isNewerVersion(remote.version, local) || channelSwitched)
-        ? { updateAvailable: true, current: local, latest: remote.version, changelog: remote.changelog, channelSwitch: channelSwitched }
+        ? { updateAvailable: true, current: local, latest: remote.version, changelog: remote.changelog, channelSwitch: channelSwitched, staged: readStagedUpdate()?.version === remote.version }
         : { updateAvailable: false, current: local, latest: remote.version }
     );
   } catch (error) { 
@@ -3115,7 +3868,7 @@ app.get('/api/system/ota-update', (req, res) => {
       const channel = getUpdateChannel();
 
       send(5, "Downloading complete update...");
-      await runGit(["clone", "--quiet", "--depth", "1", "--branch", "main", `https://github.com/hyadeOS/${channel}.git`, stagePath], os.tmpdir());
+      await runGit(["clone", "--quiet", "--depth", "1", "--branch", "main", `https://github.com/hyadeOSS/${channel}.git`, stagePath], os.tmpdir());
       send(70, "Checking every downloaded file...");
       const files = await getStagedUpdateFiles(stagePath);
       if (files.length === 0) throw new Error("The update contains no files");
@@ -3157,13 +3910,13 @@ app.get('/api/system/ota-update', (req, res) => {
       } else {
         transaction.commit();
                 config.installedChannel = channel; saveConfig();
-        fs.rmSync(stagePath, { recursive: true, force: true });
+        removeTree(stagePath);
         send(100, "Update complete. No server restart is required.", true);
         res.end();
         systemUpdateInProgress = false;
       }
     } catch (error) {
-      try { fs.rmSync(stagePath, { recursive: true, force: true }); }
+      try { removeTree(stagePath); }
       catch (cleanupError) { console.error("Could not clean staged system update:", cleanupError); }
       console.error("System update failed:", error);
       send(0, `Update failed: ${error.message}`, true);
@@ -3173,10 +3926,181 @@ app.get('/api/system/ota-update', (req, res) => {
   })();
 });
 
+
+// --- System updates, the macOS way: download now, install on the next restart ---
+// "Update Now" in Settings downloads and checks the release in the background; nothing on
+// the system changes yet. "Restart Now" hands over to the launcher: the kernel exits with
+// INSTALL_UPDATE, the launcher shows the boot screen with a progress bar and starts the
+// kernel again in install mode (HYADEOS_APPLY_STAGED), which applies the downloaded files,
+// reports its progress on its output ("@@install {...}") and exits, so the launcher can
+// show "Rebooting…" and start the new version. Every check the old one-step updater made
+// still runs, at download and again right before installing.
+const STAGED_UPDATE_DIR = path.join(os.tmpdir(), `hyadeos-staged-${crypto.createHash("sha1").update(__dirname).digest("hex").slice(0, 10)}`);
+const STAGED_UPDATE_INFO = STAGED_UPDATE_DIR + ".json";
+function readStagedUpdate() {
+  try {
+    const info = JSON.parse(fs.readFileSync(STAGED_UPDATE_INFO, "utf8"));
+    return info && info.version && fs.existsSync(path.join(STAGED_UPDATE_DIR, ".git")) ? info : null;
+  } catch (e) { return null; }
+}
+function discardStagedUpdate() {
+  fs.rmSync(STAGED_UPDATE_INFO, { force: true });
+  removeTree(STAGED_UPDATE_DIR);
+}
+
+// git clone with its own progress (receiving the objects, then resolving the deltas), as 0-100.
+function cloneWithProgress(url, dest, onPercent) {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", ["clone", "--progress", "--depth", "1", "--branch", "main", url, dest], { cwd: os.tmpdir(), windowsHide: true });
+    let stderr = "";
+    child.stderr.on("data", chunk => {
+      const text = chunk.toString();
+      stderr = (stderr + text).slice(-4000);
+      const steps = [...text.matchAll(/(Receiving objects|Resolving deltas):\s+(\d+)%/g)];
+      const last = steps[steps.length - 1];
+      if (last) onPercent(last[1] === "Receiving objects" ? Number(last[2]) * 0.85 : 85 + Number(last[2]) * 0.15);
+    });
+    child.on("error", reject);
+    child.on("close", code => code === 0 ? resolve()
+      : reject(new Error(stderr.trim().split("\n").pop() || `git exited with code ${code}`)));
+  });
+}
+
+// What a downloaded release must pass before it may touch the system.
+async function verifyStagedRelease(stagePath, say = () => {}) {
+  const files = await getStagedUpdateFiles(stagePath);
+  if (files.length === 0) throw new Error("The update contains no files");
+  // A-07: with a public key installed, only a release signed by the maintainer is applied.
+  const publicKey = getUpdatePublicKey();
+  if (publicKey) {
+    say("Verifying the release signature...");
+    const auth = verifyReleaseSignature(stagePath, files, publicKey);
+    if (!auth.ok) throw new Error("Update rejected: " + auth.reason);
+  } else {
+    console.warn("[update] No update-pubkey.pem configured: this update is NOT signature-verified.");
+  }
+  const serverUpdate = files.find(file => file.relativePath === "server.js");
+  if (serverUpdate) await validateStagedServer(serverUpdate.stagedFile);
+  validateStagedRuntime(stagePath, files, __dirname);
+  return { files, serverUpdate };
+}
+
+app.get("/api/system/ota-download", (req, res) => {
+  if (systemUpdateInProgress) return res.status(409).json({ success: false, error: "updater is busy" });
+  systemUpdateInProgress = true;
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+  const send = (percent, status, finished = false, extra = {}) => {
+    try { res.write(`data: ${JSON.stringify({ percent, status, finished, ...extra })}\n\n`); } catch (e) {}
+  };
+  (async () => {
+    try {
+      const channel = getUpdateChannel();
+      discardStagedUpdate();
+      send(0, "Downloading...");
+      let shown = -1;
+      await cloneWithProgress(`https://github.com/hyadeOSS/${channel}.git`, STAGED_UPDATE_DIR, percent => {
+        const value = Math.round(percent * 0.9);
+        if (value !== shown) { shown = value; send(value, "Downloading..."); }
+      });
+      send(92, "Checking the download...");
+      const { files } = await verifyStagedRelease(STAGED_UPDATE_DIR, status => send(95, status));
+      const version = readStagedVersion(STAGED_UPDATE_DIR);
+      fs.writeFileSync(STAGED_UPDATE_INFO, JSON.stringify({ version, channel, files: files.length, downloadedAt: Date.now() }));
+      send(100, "Ready to install", true, { ready: true, version });
+    } catch (error) {
+      try { discardStagedUpdate(); } catch (cleanupError) { console.error("Could not clean the downloaded update:", cleanupError); }
+      console.error("System update download failed:", error);
+      send(0, `Download failed: ${error.message}`, true);
+    } finally {
+      systemUpdateInProgress = false;
+      res.end();
+    }
+  })();
+});
+
+app.get("/api/system/staged-update", (req, res) => {
+  const staged = readStagedUpdate();
+  res.set("Cache-Control", "no-store");
+  res.json({ ready: !!staged, version: staged ? staged.version : null });
+});
+
+app.post("/api/system/install-staged-update", async (req, res) => {
+  if (!readStagedUpdate()) return res.status(409).json({ success: false, error: "No downloaded update is waiting to be installed" });
+  if (systemUpdateInProgress) return res.status(409).json({ success: false, error: "updater is busy" });
+  if (process.env.HYADEOS_MANAGED_BACKEND === "1") {
+    res.status(202).json({ success: true, restarting: true });
+    setTimeout(() => exitAfterServerClose(SERVER_EXIT_CODES.INSTALL_UPDATE), 100);
+    return;
+  }
+  // Without the launcher there is no install screen: it installs right away, as before.
+  systemUpdateInProgress = true;
+  try {
+    const result = await installStagedUpdate(() => {});
+    res.json({ success: true, restarting: result.serverReplaced });
+    if (result.serverReplaced) setTimeout(() => process.exit(SERVER_EXIT_CODES.UPDATE_RESTART), 300);
+    else systemUpdateInProgress = false;
+  } catch (error) {
+    systemUpdateInProgress = false;
+    console.error("Installing the update failed:", error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Applies the downloaded release. report(percent, status) follows along.
+async function installStagedUpdate(report) {
+  const info = readStagedUpdate();
+  if (!info) throw new Error("No downloaded update is waiting to be installed");
+  report(3, "Checking the update...");
+  const { files, serverUpdate } = await verifyStagedRelease(STAGED_UPDATE_DIR);
+  // Keep the files this update replaces: if the new kernel keeps crashing, the
+  // launcher puts them back (lib/rollback.js) instead of leaving a boot loop.
+  report(8, "Saving a restore point...");
+  createRollbackPoint(__dirname, files, {
+    toVersion: info.version,
+    isProtected: isUpdateProtectedFile,
+    isUnchanged: (contents, file) => matchesGitBlob(contents, file.blobHash)
+  });
+  const transaction = applyStagedFiles(files, (percent, status) => report(percent, status), 10, 96);
+  try {
+    if (serverUpdate) await launchServerReplacement(STAGED_UPDATE_DIR, serverUpdate.mode);
+    transaction.commit();
+  } catch (error) {
+    transaction.rollback();
+    throw error;
+  }
+  config.installedChannel = info.channel || getUpdateChannel();
+  saveConfig();
+  fs.rmSync(STAGED_UPDATE_INFO, { force: true });
+  // The server's own replacement helper removes the download once it has swapped server.js.
+  if (!serverUpdate) removeTree(STAGED_UPDATE_DIR);
+  report(100, "Installed");
+  return { serverReplaced: !!serverUpdate, version: info.version };
+}
+
+// Install mode: no HTTP server; install, report, and hand back to the launcher.
+function runStagedInstall() {
+  const say = state => console.log("@@install " + JSON.stringify(state));
+  const version = readStagedUpdate()?.version || null;
+  say({ percent: 0, status: "Installing", version });
+  installStagedUpdate((percent, status) => say({ percent, status, version }))
+    .then(result => {
+      say({ percent: 100, done: true, version });
+      setTimeout(() => process.exit(result.serverReplaced ? SERVER_EXIT_CODES.UPDATE_RESTART : SERVER_EXIT_CODES.KERNEL_REBOOT), 300);
+    })
+    .catch(error => {
+      console.error("Installing the update failed:", error);
+      try { discardStagedUpdate(); } catch (cleanupError) { console.error("Could not clean the downloaded update:", cleanupError); }
+      say({ error: error.message, version });
+      setTimeout(() => process.exit(SERVER_EXIT_CODES.KERNEL_REBOOT), 300);
+    });
+}
+
 app.get("/api/system/check-sota-update", async (req, res) => {
   try {
-    const current = readInstalledSotaVersions();
     const latest = await fetchSotaManifest();
+    const current = readInstalledSotaVersions(latest);
     const updates = [...SOTA_COMPONENTS]
       .filter(name => isNewerVersion(latest[name], current[name]))
       .map(name => ({ name, current: current[name], latest: latest[name] }));
@@ -3212,11 +4136,11 @@ app.get("/api/system/sota-update", (req, res) => {
       const allFiles = await getStagedSotaFiles(stagePath);
       const latest = JSON.parse(fs.readFileSync(path.join(stagePath, "version.json"), "utf8"));
       validateSotaManifest(latest);
-      const current = readInstalledSotaVersions();
+      const current = readInstalledSotaVersions(latest);
       const changedComponents = [...SOTA_COMPONENTS].filter(name => isNewerVersion(latest[name], current[name]));
 
       if (changedComponents.length === 0) {
-        fs.rmSync(stagePath, { recursive: true, force: true });
+        removeTree(stagePath);
         send(100, "All system components are up to date.", true);
         res.end();
         systemUpdateInProgress = false;
@@ -3244,12 +4168,12 @@ app.get("/api/system/sota-update", (req, res) => {
       send(65, `Verified ${packageFiles.length - 1} files. Installing ${changedComponents.length} package(s)...`);
       const transaction = applyStagedFiles(packageFiles, send, 65, 98);
       transaction.commit();
-      fs.rmSync(stagePath, { recursive: true, force: true });
+      removeTree(stagePath);
       send(100, `SOTA complete: ${changedComponents.join(", ")} updated.`, true);
       res.end();
       systemUpdateInProgress = false;
     } catch (error) {
-      try { fs.rmSync(stagePath, { recursive: true, force: true }); }
+      try { removeTree(stagePath); }
       catch (cleanupError) { console.error("Could not clean staged SOTA update:", cleanupError); }
       console.error("SOTA update failed:", error);
       send(0, `SOTA update failed: ${error.message}`, true);
@@ -3446,6 +4370,44 @@ app.post("/api/remote/exec", (req, res) => {
       });
     });
   });
+});
+
+// --- ACODE PREVIEWS ---
+// A project in the signed-in user's ~/ACode served as a real web page, so its relative
+// links, images and scripts work and errors name the right file and line. Read-only,
+// limited to ~/ACode, and under the same CSP as every other page. HTML pages get the
+// error reporter (desktop/assets/acode-preview-reporter.js) added right after <head>, on
+// the same line, so line numbers in error messages still match the file.
+const ACODE_REPORTER_TAG = '<script src="/desktop/assets/acode-preview-reporter.js"></script>';
+app.use("/acode-preview", (req, res, next) => {
+  if (req.method !== "GET" && req.method !== "HEAD") return next();
+  let relative;
+  try { relative = decodeURIComponent(req.path); } catch (e) { return res.status(400).send("Bad path"); }
+  const virtualPath = path.posix.normalize(path.posix.join("/home/ACode", relative));
+  if (!virtualPath.startsWith("/home/ACode/")) return res.status(403).send("Only ACode projects can be previewed");
+  const resolved = resolveVirtualPath(virtualPath);
+  if (!resolved || resolved.isReadOnly || !resolved.realPath) return res.status(403).send("Access denied");
+  let file = resolved.realPath;
+  try {
+    if (fs.statSync(file).isDirectory()) {
+      // A project folder opens its index.html; the trailing slash keeps relative links right.
+      if (!req.path.endsWith("/")) return res.redirect(`${req.baseUrl}${req.path}/${req.url.includes("?") ? req.url.slice(req.url.indexOf("?")) : ""}`);
+      file = path.join(file, "index.html");
+    }
+    if (!fs.statSync(file).isFile()) throw new Error("not a file");
+  } catch (e) {
+    return res.status(404).type("text").send(`ACode preview: ${virtualPath.slice("/home/ACode/".length)} is not in this project`);
+  }
+  res.setHeader("Cache-Control", "no-store");
+  if (/\.html?$/i.test(file)) {
+    let html = fs.readFileSync(file, "utf8");
+    const head = html.match(/<head\b[^>]*>/i);
+    const doctype = html.match(/^\s*<!doctype[^>]*>/i);
+    const at = head ? head.index + head[0].length : doctype ? doctype[0].length : 0;
+    html = html.slice(0, at) + ACODE_REPORTER_TAG + html.slice(at);
+    return res.type("html").send(html);
+  }
+  res.sendFile(file, { dotfiles: "allow" });
 });
 
 // "/device" is the window onto the machine hyadeOS is running on. Everything below
@@ -3784,6 +4746,122 @@ app.get("/api/system/files/raw", requireAuthJson, (req, res) => {
   res.sendFile(target.full);
 });
 
+// --- PHOTOS: the Pictures library (Pictures app and the Photos widget) ---
+// Every image under the account's Pictures folder, when each was taken (the camera's date in
+// JPEGs, else the file's), its albums (the subfolders) and its memories (lib/memories.js).
+// Dates read from files are kept by path + size + modified time, so a rescan stays cheap.
+const PHOTO_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp"]);
+const VIDEO_EXTS = new Set([".mp4", ".webm", ".mov", ".m4v", ".mkv", ".ogv"]);
+const PHOTO_LIMIT = 5000, PHOTO_DEPTH = 6;
+// Favourites of Pictures, kept in the home so they follow the account (not one browser).
+const photoFavsFile = () => path.join(users.homeOf(users.current()), ".hyadeos-photo-favourites.json");
+function readPhotoFavs() {
+  try { const list = JSON.parse(fs.readFileSync(photoFavsFile(), "utf8")); return Array.isArray(list) ? list.filter(k => typeof k === "string") : []; } catch (e) { return []; }
+}
+function writePhotoFavs(list) { fs.writeFileSync(photoFavsFile(), JSON.stringify([...new Set(list)].slice(0, 20000))); }
+const photoDateCache = new Map();
+function photoTakenAt(full, stat) {
+  const cacheKey = `${full}|${stat.size}|${stat.mtimeMs}`;
+  if (photoDateCache.has(cacheKey)) return photoDateCache.get(cacheKey);
+  let taken = null;
+  if (/\.jpe?g$/i.test(full)) {
+    let fd = null;
+    try {
+      fd = fs.openSync(full, "r");
+      const head = Buffer.alloc(Math.min(stat.size, 128 * 1024));
+      fs.readSync(fd, head, 0, head.length, 0);
+      taken = readTakenDate(head);
+    } catch (e) { /* unreadable: use the file date */ } finally { if (fd !== null) fs.closeSync(fd); }
+  }
+  if (!taken) taken = dateFromName(path.basename(full)); // phone names, e.g. IMG-20261128-WA0035.jpg
+  const value = taken ? taken.getTime() : Math.round(stat.mtimeMs);
+  if (photoDateCache.size > 20000) photoDateCache.clear();
+  photoDateCache.set(cacheKey, value);
+  return value;
+}
+app.get("/api/photos", requireAuthJson, (req, res) => {
+  const root = path.join(users.homeOf(users.current()), "Pictures");
+  const photos = [];
+  const walk = (dir, virtualDir, depth) => {
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+    for (const entry of entries) {
+      if (photos.length >= PHOTO_LIMIT || entry.name.startsWith(".")) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) { if (depth < PHOTO_DEPTH) walk(full, `${virtualDir}/${entry.name}`, depth + 1); continue; }
+      const ext = path.extname(entry.name).toLowerCase(), video = VIDEO_EXTS.has(ext);
+      if (!entry.isFile() || (!video && !PHOTO_EXTS.has(ext))) continue;
+      let stat;
+      try { stat = fs.statSync(full); } catch (e) { continue; }
+      const item = { key: `${virtualDir}/${entry.name}`, dir: virtualDir, name: entry.name, size: stat.size, taken: video ? (dateFromName(entry.name)?.getTime() || Math.round(stat.mtimeMs)) : photoTakenAt(full, stat) };
+      if (video) item.video = true;
+      photos.push(item);
+    }
+  };
+  try { fs.mkdirSync(root, { recursive: true }); } catch (e) {}
+  walk(root, "/home/Pictures", 0);
+  // Videos live in their own folder; Pictures shows them with the photos.
+  walk(path.join(users.homeOf(users.current()), "Videos"), "/home/Videos", 0);
+  photos.sort((a, b) => b.taken - a.taken);
+  // Albums: each subfolder of Pictures (with everything below it), newest photo first.
+  const albums = new Map();
+  for (const p of photos) {
+    const parts = p.dir.split("/"), top = parts[3];
+    if (!top) continue;
+    const dir = parts.slice(0, 4).join("/");
+    if (!albums.has(dir)) albums.set(dir, { name: top, dir, count: 0, cover: null, latest: p.taken });
+    const album = albums.get(dir);
+    album.count++;
+    if (!album.cover && !p.video) album.cover = p.key;
+  }
+  const keys = new Set(photos.map(p => p.key));
+  res.set("Cache-Control", "no-store");
+  res.json({ success: true, photos, albums: [...albums.values()], memories: buildMemories(photos.filter(p => !p.video)),
+    favourites: readPhotoFavs().filter(k => keys.has(k)), truncated: photos.length >= PHOTO_LIMIT });
+});
+// Body: { key, on } for one item, or { add: [keys] } to merge (favourites kept by older versions in the browser).
+app.post("/api/photos/favourites", requireAuthJson, (req, res) => {
+  const body = req.body || {}, favs = new Set(readPhotoFavs());
+  const valid = k => typeof k === "string" && /^\/home\/(Pictures|Videos)\//.test(k) && k.length < 2048;
+  if (valid(body.key)) body.on ? favs.add(body.key) : favs.delete(body.key);
+  if (Array.isArray(body.add)) body.add.filter(valid).forEach(k => favs.add(k));
+  try { writePhotoFavs([...favs]); res.json({ success: true, favourites: [...favs] }); }
+  catch (e) { res.status(500).json({ success: false, error: e.message }); }
+});
+// Save an edited picture (cropped, rotated) from Pictures. ?path=&name=&mode=copy|replace&ext=.jpg|.png|.webp
+// The original's "taken" date is kept as the file date, so the edit stays in place in the library.
+app.post("/api/photos/save", requireAuthJson, express.raw({ type: "image/*", limit: "200mb" }), (req, res) => {
+  const source = resolveHomeEntry(req.query.path, req.query.name);
+  if (!source || !fs.existsSync(source.full)) return res.status(404).json({ success: false, error: "The original picture was not found" });
+  const ext = [".jpg", ".png", ".webp"].includes(req.query.ext) ? req.query.ext : ".png";
+  const sourceExt = path.extname(source.name).toLowerCase();
+  if (!PHOTO_EXTS.has(sourceExt)) return res.status(400).json({ success: false, error: "Only pictures can be edited" });
+  if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ success: false, error: "No picture was sent" });
+  try {
+    const stat = fs.statSync(source.full), taken = photoTakenAt(source.full, stat) / 1000;
+    const base = source.name.slice(0, -sourceExt.length);
+    let name;
+    if (req.query.mode === "replace") {
+      name = base + ext;
+      if (name !== source.name && fs.existsSync(path.join(source.dir, name))) name = uniqueName(source.dir, name);
+    } else {
+      name = uniqueName(source.dir, `${base} (edited)${ext}`);
+    }
+    const target = path.join(source.dir, name);
+    fs.writeFileSync(target, req.body);
+    fs.utimesSync(target, taken, taken);
+    if (req.query.mode === "replace" && target !== source.full) fs.unlinkSync(source.full);
+    // A replaced favourite keeps its heart under its new name.
+    const dirKey = path.posix.normalize(String(req.query.path).replace(/\\/g, "/"));
+    const oldKey = `${dirKey}/${source.name}`, newKey = `${dirKey}/${name}`;
+    if (req.query.mode === "replace" && oldKey !== newKey) {
+      const favs = readPhotoFavs();
+      if (favs.includes(oldKey)) writePhotoFavs(favs.map(k => k === oldKey ? newKey : k));
+    }
+    res.json({ success: true, name, key: newKey });
+  } catch (e) { res.status(500).json({ success: false, error: e.message }); }
+});
+
 // Find files by name inside a home folder (recursive). ?path=&q=
 app.get("/api/system/files/search", requireAuthJson, (req, res) => {
   const resolved = resolveVirtualPath(req.query.path || "/home");
@@ -3924,7 +5002,7 @@ app.post("/api/system/files/content", (req, res) => {
 // interfaces previously exposed every API route to the whole LAN. A deployment
 // that genuinely needs remote access must set HYADEOS_BIND_HOST explicitly and
 // is expected to add TLS + authentication in front of it.
-const BIND_HOST = envVar("BIND_HOST") || '127.0.0.1';
+const BIND_HOST = process.env.HYADEOS_BIND_HOST || '127.0.0.1';
 // Storage limitation (GDPR art. 5.1.e): error logs are deleted after 30 days and capped at 256 KB.
 function pruneLogs() {
   const maxAge = 30 * 24 * 60 * 60 * 1000, maxSize = 256 * 1024;
@@ -3940,7 +5018,9 @@ function pruneLogs() {
 pruneLogs();
 cron.schedule("0 3 * * *", pruneLogs);
 
-httpServer = app.listen(PORT, BIND_HOST, () => console.log(`kernel booted on [${currentOS}] at http://${BIND_HOST}:${PORT}`));
+// Install mode (see "System updates, the macOS way") never serves anything.
+const INSTALLING_UPDATE = process.env.HYADEOS_APPLY_STAGED === "1";
+httpServer = INSTALLING_UPDATE ? null : app.listen(PORT, BIND_HOST, () => console.log(`kernel booted on [${currentOS}] at http://${BIND_HOST}:${PORT}`));
 
 // Third-party Store apps (see THIRD-PARTY APP ISOLATION): static files only, on their
 // own origin. Nothing here can reach the shell's API, cookies or storage.
@@ -3974,9 +5054,10 @@ for (const shared of ["fonts", "icons"]) {
   appsApp.use(`/desktop/assets/${shared}`, express.static(path.join(__dirname, "desktop", "assets", shared), { fallthrough: false }));
 }
 appsApp.use((req, res) => res.status(404).end());
-const appsServer = appsApp.listen(APPS_PORT, BIND_HOST);
-appsServer.on("error", error => console.error("[apps] isolated app server could not start:", error.message));
-httpServer.on('error', error => {
+const appsServer = INSTALLING_UPDATE ? null : appsApp.listen(APPS_PORT, BIND_HOST);
+appsServer?.on("error", error => console.error("[apps] isolated app server could not start:", error.message));
+if (INSTALLING_UPDATE) runStagedInstall();
+httpServer?.on('error', error => {
   console.error('kernel failed to bind its HTTP server:', error);
   process.exit(1);
 });

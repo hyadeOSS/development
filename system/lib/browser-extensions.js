@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const BROWSER_PARTITION = 'persist:hyadeoss-browser'; // legacy name, kept: it holds the browser's logins and extensions
+const BROWSER_PARTITION = 'persist:hyadeos-browser';
 const EXTENSION_ID = /^[a-p]{32}$/;
 
 const extensionsDir = () => path.join(app.getPath('userData'), 'browser-extensions');

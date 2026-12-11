@@ -1,0 +1,10 @@
+{
+  "id": "module",
+  "name": "module",
+  "author": "",
+  "version": "1.0.0",
+  "description": "What this module changes in the desktop.",
+  "main": "main.js",
+  "style": "style.css",
+  "requires": []
+}

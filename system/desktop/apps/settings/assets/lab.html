@@ -34,9 +34,9 @@
     }
 
     .panel { 
-      background: rgba(255, 255, 255, 0.06); 
-      border: 1px solid rgba(255, 255, 255, 0.1); 
-      border-radius: 10px; 
+      background: rgba(30, 30, 30, 0.55); 
+      border: 0; 
+      border-radius: 12px; 
       overflow: hidden;
       margin-bottom: 20px;
     }
@@ -74,6 +74,7 @@
     .bg-dev { background: linear-gradient(180deg, #8e8e93, #636366); }
     .bg-flash { background: linear-gradient(180deg, #ff3b30, #ff453a); }
     .bg-boot { background: linear-gradient(180deg, #64d2ff, #0a84ff); }
+    .bg-mod { background: linear-gradient(180deg, #32d74b, #28a745); }
 
     .item-title { font-size: 14px; font-weight: 500; }
     .item-subtitle { 
@@ -241,6 +242,18 @@
         <input type="checkbox" id="tog-allowFlashing" onchange="toggleLab('allowFlashing', this)">
         <span class="slider"></span>
       </label>
+    </div>
+
+    <!-- Modules: their own page (modules.html). -->
+    <div class="list-item" onclick="location.href = 'modules.html'">
+      <div class="item-left">
+        <div class="icon-badge bg-mod"><span class="material-symbols-outlined">extension</span></div>
+        <div>
+          <div class="item-title" data-i18n="settings.modules.title">Modules</div>
+          <div class="item-subtitle" data-i18n="settings.modules.subtitle">Add features and changes to the desktop</div>
+        </div>
+      </div>
+      <span class="material-symbols-outlined" style="color: rgba(255,255,255,.4)">chevron_right</span>
     </div>
   </div>
 

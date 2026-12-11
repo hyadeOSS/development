@@ -100,7 +100,7 @@ function telnetFilter(session, chunk) {
   return Buffer.from(out);
 }
 
-function registerTerminalNetRoutes(app, { requireAuth, resolveHomeEntry }) {
+function registerTerminalNetRoutes(app, { requireAuth, resolveHomeEntry, getHostname = () => os.hostname() }) {
   const sessions = new Map();
   const owner = req => (req.user && req.user.id) || "owner";
 
@@ -364,7 +364,7 @@ function registerTerminalNetRoutes(app, { requireAuth, resolveHomeEntry }) {
       name,
       addresses: (addresses || []).map(entry => ({ family: entry.family === 6 || entry.family === "IPv6" ? "inet6" : "inet", address: entry.address, netmask: entry.netmask, cidr: entry.cidr, mac: entry.mac, internal: entry.internal }))
     }));
-    res.json({ success: true, hostname: os.hostname(), interfaces });
+    res.json({ success: true, hostname: getHostname(), interfaces });
   });
 }
 

@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "hyadeos-dev",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "set HYADEOS_PORT=3481&& set HYADEOS_APPS_PORT=3482&& node D:\\GitHub\\development\\system\\server.js"],
+      "port": 3481
+    },
+    {
+      "name": "acode-scratch",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "set HYADEOS_PORT=3471&& set HYADEOS_APPS_PORT=3472&& node C:\\Users\\mariow\\AppData\\Local\\Temp\\claude\\75b1c586e8cb1a68\\3b2e1fe0-3d7f-4a0e-8920-49c6c7789081\\scratchpad\\hyade\\system\\server.js"],
+      "port": 3471
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "id": "misc-bugfixes",
+  "name": "Miscellaneous bugfixes",
+  "author": "mariowstech",
+  "version": "1.0.0",
+  "description": "Universal patches and bugfixes for modules and system stability.\nThis is needed for any module to run, if you disable this module other dependent modules will refuse to load.",
+  "main": "bugfixes.js"
+}

@@ -1,7 +1,3 @@
-// Legacy name: right after an update the open window still runs the old preload.js, which exposes
-// window.hyadeOSSElectron (the name before the rename) until the shell restarts.
-if (!window.hyadeOSElectron && window.hyadeOSSElectron) window.hyadeOSElectron = window.hyadeOSSElectron;
-
 // Shared by every "factory reset" button in Settings.
 
 // The kernel re-checks the account password before wiping anything.

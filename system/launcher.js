@@ -6,20 +6,20 @@ const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
+
 const path = require('path');
 const { pathToFileURL } = require('url');
-const { envVar, envPair } = require('./lib/env');
 
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-features', 'CSSBackdropFilter');
 
-const PORT = Number(envVar('PORT') || 3000);
+const PORT = Number(process.env.HYADEOS_PORT || 3000);
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
     throw new Error('invalid port. it must be a valid TCP port');
 }
 const HEALTH_PATH = '/api/system/health';
 const SHELL_URL = `http://127.0.0.1:${PORT}/`;
-const EXIT_CODES = Object.freeze({ SHUTDOWN: 20, UPDATE_RESTART: 21, KERNEL_REBOOT: 22 });
+const EXIT_CODES = Object.freeze({ SHUTDOWN: 20, UPDATE_RESTART: 21, KERNEL_REBOOT: 22, INSTALL_UPDATE: 23 });
 const bootPage = path.join(__dirname, 'boot.html');
 const kernelRecoveryPage = path.join(__dirname, 'kernel-recovery.html');
 const rollback = require('./lib/rollback');
@@ -39,6 +39,8 @@ let backendRestartAttempt = 0;
 let backendReady = false;
 let shuttingDown = false;
 let mainWindow = null;
+// Set when the kernel asks to install a downloaded update: the next kernel starts in install mode.
+let installingUpdate = false;
 
 function isVerboseBootEnabled() {
     if (!fs.existsSync(bootModeFile)) return false;
@@ -52,8 +54,13 @@ function isVerboseBootEnabled() {
     }
 }
 
+// The next boot can be a Recovery boot (Settings > General > Recovery): boot.html plays the
+// normal boot and then opens /recovery/ instead of the desktop. Used once, then cleared.
+let nextBootMode = null;
 function getBootQuery() {
-    return isVerboseBootEnabled() ? { verbose: '1' } : {};
+    const query = isVerboseBootEnabled() ? { verbose: '1' } : {};
+    if (nextBootMode) { query.mode = nextBootMode; nextBootMode = null; }
+    return query;
 }
 
 function requestJson(pathname, { method = 'GET', headers = {}, timeoutMs = 1000 } = {}) {
@@ -144,6 +151,86 @@ ipcMain.handle('hyadeos:set-privacy', (event, on) => {
     return { protected: !!on && (process.platform === 'win32' || process.platform === 'darwin') };
 });
 
+// Window motion (desktop/assets/window-fx.js): a picture of one window's area, drawn on a
+// bendable mesh while it wobbles or pours into the dock. Only the desktop itself may ask.
+ipcMain.handle('hyadeos:capture-rect', async (event, rect) => {
+    if (!isTrustedRendererEvent(event)) throw new Error('capture request rejected for an untrusted renderer');
+    if (!mainWindow || mainWindow.isDestroyed() || !rect || typeof rect !== 'object') return null;
+    const [maxW, maxH] = mainWindow.getContentSize();
+    const num = v => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : 0);
+    const x = Math.max(0, Math.min(num(rect.x), maxW - 1)), y = Math.max(0, Math.min(num(rect.y), maxH - 1));
+    const width = Math.max(0, Math.min(num(rect.width), maxW - x)), height = Math.max(0, Math.min(num(rect.height), maxH - y));
+    if (width < 8 || height < 8) return null;
+    const image = await mainWindow.webContents.capturePage({ x, y, width, height });
+    if (image.isEmpty()) return null;
+    const size = image.getSize();
+    return { data: image.toJPEG(92), width: size.width, height: size.height, rect: { x, y, width, height } };
+});
+
+// ACode's debugger: the DevTools protocol on one ACode preview <webview> (lib/acode-debug-guard.js
+// says which pages and which methods). Only the desktop page may ask; the paused preview is its
+// own renderer process, so the desktop and ACode stay responsive while it waits.
+const acodeDebugGuard = require('./lib/acode-debug-guard');
+const acodeDebugAttached = new Set();
+const acodeDebugWired = new WeakSet();
+function acodeDebugTarget(event, id) {
+    if (!isTrustedRendererEvent(event)) throw new Error('debug request rejected for an untrusted renderer');
+    const { webContents } = require('electron');
+    const contents = Number.isInteger(id) ? webContents.fromId(id) : null;
+    if (!contents || contents.isDestroyed()) throw new Error('the preview is gone');
+    if (!acodeDebugGuard.isDebuggablePreview({ type: contents.getType(), url: contents.getURL() }, PORT)) throw new Error('not an ACode preview');
+    return contents;
+}
+ipcMain.handle('hyadeos:acode-debug-attach', (event, id) => {
+    const contents = acodeDebugTarget(event, id);
+    if (acodeDebugAttached.has(id)) return true;
+    contents.debugger.attach('1.3');
+    acodeDebugAttached.add(id);
+    // A closed preview keeps its webview (and id) for the next run: its listeners go on once only.
+    if (!acodeDebugWired.has(contents)) {
+        acodeDebugWired.add(contents);
+        const send = (channel, payload) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload); };
+        contents.debugger.on('message', (_e, method, params) => { if (acodeDebugAttached.has(id)) send('acode:debug-event', { id, method, params }); });
+        contents.debugger.on('detach', (_e, reason) => { acodeDebugAttached.delete(id); send('acode:debug-detached', { id, reason: String(reason || '') }); });
+        contents.once('destroyed', () => { if (acodeDebugAttached.delete(id)) send('acode:debug-detached', { id, reason: 'destroyed' }); });
+    }
+    return true;
+});
+ipcMain.handle('hyadeos:acode-debug-send', (event, id, method, params) => {
+    const contents = acodeDebugTarget(event, id);
+    if (!acodeDebugGuard.isAllowedMethod(method)) throw new Error(`${method} is not allowed`);
+    if (!acodeDebugAttached.has(id)) throw new Error('not attached');
+    return contents.debugger.sendCommand(method, params && typeof params === 'object' ? params : {});
+});
+ipcMain.handle('hyadeos:acode-debug-detach', (event, id) => {
+    if (!isTrustedRendererEvent(event)) throw new Error('debug request rejected for an untrusted renderer');
+    const { webContents } = require('electron');
+    const contents = Number.isInteger(id) ? webContents.fromId(id) : null;
+    acodeDebugAttached.delete(id);
+    try { if (contents && !contents.isDestroyed() && contents.debugger.isAttached()) contents.debugger.detach(); } catch {}
+    return true;
+});
+
+// Browser favicons: fetched once through the Browser's own session (its cookies, its proxy) and handed
+// back as a small data: URL, so the sidebar shows them at once, offline, and whatever the site's scheme.
+const FAVICON_MAX_BYTES = 200 * 1024;
+ipcMain.handle('hyadeos:browser-favicon', async (event, url) => {
+    if (!isTrustedRendererEvent(event)) throw new Error('favicon request rejected for an untrusted renderer');
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url) || url.length > 2048) return null;
+    try {
+        const response = await browserExtensions.browserSession().fetch(url, { signal: AbortSignal.timeout(6000), redirect: 'follow' });
+        if (!response.ok) return null;
+        const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        const isIcon = type.startsWith('image/') || /\.ico(\?|$)/i.test(url);
+        if (!isIcon) return null; // (SVG is fine: shown in an <img>, where scripts never run)
+        const bytes = Buffer.from(await response.arrayBuffer());
+        if (!bytes.length || bytes.length > FAVICON_MAX_BYTES) return null;
+        return `data:${type.startsWith('image/') ? type : 'image/x-icon'};base64,${bytes.toString('base64')}`;
+    } catch {
+        return null;
+    }
+});
+
 ipcMain.handle('hyadeos:clear-browser-data', async (event) => {
     if (!isTrustedRendererEvent(event)) throw new Error('clear request rejected for an untrusted renderer');
     // Browser tabs live in their own session; extensions keep their own storage.
@@ -174,6 +261,28 @@ ipcMain.handle('hyadeos:reboot', async (event) => {
         timeoutMs: 3000
     });
     return { accepted: true };
+});
+
+// Reboot into Recovery: the same reboot, with the next boot in recovery mode.
+ipcMain.handle('hyadeos:reboot-recovery', async (event) => {
+    if (!isTrustedRendererEvent(event)) throw new Error('reboot request rejected for an untrusted renderer');
+    if (!backendProcess || !backendReady) throw new Error('kernel is not ready to reboot: BUSY');
+    nextBootMode = 'recovery';
+    await requestJson('/api/system/reboot', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${shutdownToken}` },
+        timeoutMs: 3000
+    });
+    return { accepted: true };
+});
+
+// Emergency mode (hold Alt on the boot screen): open the kernel recovery screen on purpose. It
+// is a local page, so it works when the kernel cannot be reached at all.
+ipcMain.handle('hyadeos:emergency-recovery', (event) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) throw new Error('rejected');
+    if (event.senderFrame.url.split('?')[0] !== pathToFileURL(bootPage).href) throw new Error('only the boot screen can open emergency recovery');
+    showKernelRecovery();
+    return { opened: true };
 });
 
 function rememberKernelError(text) {
@@ -255,7 +364,7 @@ ipcMain.handle('hyadeos:recovery-open-folder', (event) => {
 
 // Sent only when the user presses "Send report" on the recovery screen. Personal details
 // (home folder, user name, email addresses) are removed before anything leaves the device.
-const CRASH_REPORT_URL = `${(envVar('MAIL_RELAY_URL') || 'https://mariowos-mail.mariowos.workers.dev').replace(/\/+$/, '')}/crash-report`;
+const CRASH_REPORT_URL = `${(process.env.HYADEOS_MAIL_RELAY_URL || 'https://mariowos-mail.mariowos.workers.dev').replace(/\/+$/, '')}/crash-report`;
 function scrubReport(text) {
     let clean = String(text || '');
     const home = os.homedir();
@@ -286,6 +395,26 @@ ipcMain.handle('hyadeos:recovery-quit', (event) => {
     app.quit();
     return { ok: true };
 });
+
+// The install screen: boot.html in update mode, following the installer's progress
+// (the kernel prints it as "@@install {...}" lines).
+let installState = null;
+function showUpdateScreen() {
+    installState = null;
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.loadFile(bootPage, { query: { update: '1' } }).catch(error => {
+        console.error('[sniffer]: could not show the update screen:', error);
+    });
+}
+function sendInstallState(state) {
+    installState = { ...(installState || {}), ...state };
+    pushInstallState();
+}
+function pushInstallState() {
+    if (!installState || !mainWindow || mainWindow.isDestroyed()) return;
+    if (!mainWindow.webContents.getURL().includes('update=1')) return;
+    mainWindow.webContents.executeJavaScript(`window.hyadeOSInstall && window.hyadeOSInstall(${JSON.stringify(installState)})`).catch(() => {});
+}
 
 function showBootScreen() {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -389,18 +518,20 @@ function startBackend() {
             return;
         }
     }
+    const installNext = installingUpdate;
+    installingUpdate = false;
     const instanceId = crypto.randomBytes(16).toString('hex');
     const updateMarker = path.join(os.tmpdir(), `hyadeos-update-${process.pid}-${instanceId}.json`);
-    const child = spawn(envVar('NODE_EXECUTABLE') || 'node', ['server.js'], {
+    const child = spawn(process.env.HYADEOS_NODE_EXECUTABLE || 'node', ['server.js'], {
         cwd: __dirname,
         env: {
             ...process.env,
-            ...(envVar('NODE_EXECUTABLE') ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
-            // Both spellings: the server may be older (a rollback) or newer than this launcher.
-            ...envPair('MANAGED_BACKEND', '1'),
-            ...envPair('BACKEND_INSTANCE_ID', instanceId),
-            ...envPair('SHUTDOWN_TOKEN', shutdownToken),
-            ...envPair('UPDATE_MARKER', updateMarker)
+            ...(process.env.HYADEOS_NODE_EXECUTABLE ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+            HYADEOS_MANAGED_BACKEND: '1',
+            HYADEOS_BACKEND_INSTANCE_ID: instanceId,
+            HYADEOS_SHUTDOWN_TOKEN: shutdownToken,
+            HYADEOS_UPDATE_MARKER: updateMarker,
+            ...(installNext ? { HYADEOS_APPLY_STAGED: '1' } : {})
         },
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true
@@ -408,8 +539,17 @@ function startBackend() {
     backendProcess = child;
     backendReady = false;
     child.updateMarker = updateMarker;
+    child.installing = installNext;
 
-    child.stdout.on('data', data => console.log(`[kernel]: ${data.toString().trim()}`));
+    child.stdout.on('data', data => {
+        for (const line of data.toString().split(/\r?\n/)) {
+            if (line.startsWith('@@install ')) {
+                try { sendInstallState(JSON.parse(line.slice(10))); } catch {}
+                continue;
+            }
+            if (line.trim()) console.log(`[kernel]: ${line.trim()}`);
+        }
+    });
     child.stderr.on('data', data => {
         const text = data.toString().trim();
         console.error(`[kernel]: ${text}`);
@@ -421,6 +561,39 @@ function startBackend() {
         backendReady = false;
         if (shuttingDown) {
             fs.rmSync(updateMarker, { force: true });
+            return;
+        }
+
+        // An update was being installed: "Rebooting…", then the new version starts.
+        if (child.installing) {
+            const failed = code !== EXIT_CODES.KERNEL_REBOOT && code !== EXIT_CODES.UPDATE_RESTART;
+            if (failed && !installState?.error) sendInstallState({ error: 'The installer stopped unexpectedly.' });
+            sendInstallState({ rebooting: true });
+            console.log(installState?.error ? `[sniffer]: the update was not installed: ${installState.error}` : '[sniffer]: update installed; rebooting.');
+            backendRestartAttempt = 0;
+            setTimeout(() => {
+                if (shuttingDown || backendProcess) return;
+                if (code === EXIT_CODES.UPDATE_RESTART) {
+                    void restartAfterUpdate(updateMarker).catch(error => {
+                        console.error('[sniffer]: could not complete kernel restart:', error);
+                        fs.rmSync(updateMarker, { force: true });
+                        startBackend();
+                    });
+                } else {
+                    fs.rmSync(updateMarker, { force: true });
+                    startBackend();
+                }
+            }, 1800);
+            return;
+        }
+
+        if (code === EXIT_CODES.INSTALL_UPDATE) {
+            console.log('[sniffer]: installing the downloaded update...');
+            fs.rmSync(updateMarker, { force: true });
+            backendRestartAttempt = 0;
+            installingUpdate = true;
+            showUpdateScreen();
+            setTimeout(() => { if (!shuttingDown && !backendProcess) startBackend(); }, 700);
             return;
         }
 
@@ -483,7 +656,7 @@ function startBackend() {
         scheduleBackendRestart();
     });
 
-    void waitForBackendHealth(child, instanceId).then(() => {
+    if (!child.installing) void waitForBackendHealth(child, instanceId).then(() => {
         if (!isLiveChild(child) || shuttingDown) return;
         backendReady = true;
         backendRestartAttempt = 0;
@@ -493,13 +666,23 @@ function startBackend() {
         console.log('[sniffer]: kernel loaded; booting GUI.');
         const bootUrl = new URL('boot', SHELL_URL);
         if (isVerboseBootEnabled()) bootUrl.searchParams.set('verbose', '1');
-        // The local boot page already played the intro: the served one continues from it.
-        if (mainWindow?.webContents.getURL().startsWith('file:')) bootUrl.searchParams.set('continue', '1');
-        mainWindow?.loadURL(bootUrl.href).catch(error => {
+        // The local boot page already played the intro: the served one continues from it, in the
+        // same boot mode (a Recovery boot stays one).
+        const currentUrl = mainWindow?.webContents.getURL() || '';
+        const fromFile = currentUrl.startsWith('file:');
+        if (fromFile) bootUrl.searchParams.set('continue', '1');
+        if (fromFile && new URL(currentUrl).searchParams.get('mode') === 'recovery') bootUrl.searchParams.set('mode', 'recovery');
+        const go = () => mainWindow?.loadURL(bootUrl.href).catch(error => {
             if (error.errno !== -3 && error.code !== 'ERR_ABORTED') {
                 console.error('[sniffer]: could not load the boot preloader:', error);
             }
         });
+        // Emergency mode open (or Alt held for it): the boot page keeps the address and moves on
+        // itself once it closes.
+        if (fromFile && mainWindow) {
+            mainWindow.webContents.executeJavaScript(`typeof window.hyadeOSKernelReady === "function" ? window.hyadeOSKernelReady(${JSON.stringify(bootUrl.href)}) : false`)
+                .then(held => { if (!held) go(); }).catch(go);
+        } else go();
     }).catch(error => {
         if (!isLiveChild(child) || shuttingDown) return;
         console.error('[sniffer]: kernel readiness failed:', error);
@@ -607,7 +790,16 @@ function bootHyadeOS() {
         claimSwitcherKeys(false);
     });
     mainWindow.webContents.on('before-input-event', switcherInput);
+    // Emergency mode on the boot screen (hold Alt for 3 s): the launcher sees Alt even when the
+    // page does not (a lone Alt also toggles the hidden menu bar), so it tells the page itself.
+    mainWindow.webContents.on('before-input-event', (event, input) => {
+        if (input.key !== 'Alt' || mainWindow.webContents.getURL().split('?')[0] !== pathToFileURL(bootPage).href) return;
+        event.preventDefault();
+        const call = input.type === 'keyDown' ? 'emergencyAltDown' : input.type === 'keyUp' ? 'emergencyAltUp' : null;
+        if (call) mainWindow.webContents.executeJavaScript(`typeof window.${call} === "function" && window.${call}()`).catch(() => {});
+    });
     mainWindow.webContents.on('context-menu', event => event.preventDefault());
+    mainWindow.webContents.on('did-finish-load', pushInstallState);
     blockMouseHistoryNavigation(mainWindow);
     // The shell must never navigate "back" (boot -> login -> desktop): Chromium can still
     // route the mouse back button from a browser tab to the shell, so the shell keeps no history.
@@ -673,6 +865,12 @@ app.on('will-quit', () => globalShortcut.unregisterAll());
 // and every attempt to open a new window must be constrained. Without this, a page
 // loaded in a webview could attach a webview with nodeIntegration on, inject a
 // preload, or pop native windows pointing anywhere.
+// The hyadeOS desktop (which has the Browser) is the page in the main window.
+function desktopIsShowing() {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    try { return new URL(mainWindow.webContents.getURL()).pathname === '/desktop/com.hyadeos.usrland.html'; } catch { return false; }
+}
+
 app.on('web-contents-created', (_event, contents) => {
     // Never let a child webview turn Node back on or load a preload of its choosing.
     contents.on('will-attach-webview', (_e, webPreferences, params) => {
@@ -681,23 +879,29 @@ app.on('web-contents-created', (_event, contents) => {
         webPreferences.contextIsolation = true;
         webPreferences.sandbox = true;
     });
-    // Window.open / target=_blank: from a browser tab (webview) open it as a new in-OS tab;
-    // from anything else open http(s) in the user's real browser. Native windows are always denied.
-    const isWebview = contents.getType() === 'webview';
+    // Window.open / target=_blank from anywhere (browser tabs, apps, Settings, the desktop): http(s)
+    // opens as a new tab in the hyadeOS Browser. Only when the desktop isn't running (setup, login,
+    // recovery: no Browser there) does it go to the computer's own browser. mailto: goes to the mail app.
+    // Native windows are always denied.
     contents.setWindowOpenHandler(({ url }) => {
         if (/^https?:\/\//i.test(url)) {
-            if (isWebview && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('browser:open-tab', url);
+            if (desktopIsShowing()) mainWindow.webContents.send('browser:open-tab', url);
             else shell.openExternal(url);
+        } else if (/^mailto:/i.test(url)) {
+            shell.openExternal(url);
         }
         return { action: 'deny' };
     });
+    const isWebview = contents.getType() === 'webview';
     // Keyboard focus inside a webview never reaches the desktop page, so browser
     // shortcuts are intercepted here and forwarded to it.
     if (isWebview) {
         contents.on('before-input-event', switcherInput);
-        contents.on('dom-ready', () => contents.executeJavaScript(WEBVIEW_MOUSE_NAV).catch(() => {}));
+        // ACode previews are apps, not Browser tabs: no Browser mouse buttons or shortcuts there.
+        const isACodePreview = () => !!acodeDebugGuard.previewUrl(contents.getURL(), PORT);
+        contents.on('dom-ready', () => { if (!isACodePreview()) contents.executeJavaScript(WEBVIEW_MOUSE_NAV).catch(() => {}); });
         contents.on('before-input-event', (event, input) => {
-            if (input.type !== 'keyDown') return;
+            if (input.type !== 'keyDown' || isACodePreview()) return;
             const shortcut = browserShortcutFor(input);
             if (!shortcut || !mainWindow || mainWindow.isDestroyed()) return;
             event.preventDefault();
@@ -713,6 +917,8 @@ function browserShortcutFor(input) {
     if (input.alt && key === 'arrowleft') return 'back';
     if (input.alt && key === 'arrowright') return 'forward';
     if (!ctrl) return null;
+    if (input.shift && key === 'b') return 'toggle-sidebar';
+    if (/^[1-9]$/.test(key)) return 'favorite-' + key;
     if (key === 'tab') return input.shift ? 'prev-tab' : 'next-tab';
     return { t: 'new-tab', w: 'close-tab', l: 'focus-url', f: 'find',
         '=': 'zoom-in', '+': 'zoom-in', '-': 'zoom-out', '0': 'zoom-reset' }[key] || null;

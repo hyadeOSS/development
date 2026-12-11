@@ -1,5 +1,32 @@
 # hyadeOS Development Changelog
 
+### hyadeOS 3.0 — in development (December 2026)
+
+- The desktop is now called **usrland** (`desktop/com.hyadeos.usrland.html`). Old links to `com.hyadeos.desktop.html` redirect there.
+- The last mariowOS leftovers are gone: the old desktop, Tiles, lock screen and login screens, `mariowos-dialogs.js`, `mariowify.png`, the old log file and the 2.0 rollback snapshot.
+- Settings saved under the old mariowOS names (`MARIOWOS_*` variables, `mariowos*` browser storage keys, the old browser profile folder) are no longer carried over.
+- Store and app links point to the hyadeOSS GitHub organisation. Acode is trusted as a hyadeOSS app. ACode installed before 3.0 has its link moved to hyadeOSS on first start, so it keeps working.
+- A new test (`system/tests/no-legacy-names.test.js`) keeps old names from coming back.
+- Version 3.0.0, kernel 3.12-std (node). Settings > About opens on a slowly spinning light in the brand colours behind the white logo.
+- Rename your computer in Settings > About > Device name (or `hostname <new name>` in Terminal). The name shows in Settings > You, and the terminal prompt, `fetch`, `hostname` and `$HOSTNAME` use it.
+- Store > Submit an app shows only with Developer Options on and ACode installed (the server enforces it too, also for `store publish`).
+- Taskbar options in Settings > Wallpaper & style > Taskbar: Split style (three floating islands: menu and search | apps | status; the apps island grows as apps open, and unlocking raises the islands one after another), Hide automatically (comes back at the bottom edge; windows then use the whole screen), apps centred or next to Search, three sizes, and how solid its glass is.
+- Modules, in Settings > Lab > Modules: add features and changes to the desktop. Chamomile, the module loader, is always on and loads the modules that are switched on, requirements first, with one API module authors can rely on (`system/modules/README.md`). Miscellaneous bugfixes gives every module shared helpers and can be switched off (the others then refuse to load). Load a module from its GitHub link, or from the Module Workshop once the `hyadeOSS/module-catalog` repository exists. Modules need this device’s email bound (Settings > About > Activation), so whatever a module breaks can be taken back; a welcome screen explains this the first time.
+- Modules: "Show module info at startup" (a short boot log: loaded, off, blocked, failed or stub) and Safe mode (only the built-in modules load). If the desktop fails to start twice in a row while third-party modules load, safe mode turns on by itself and hyadeOS says which modules were loading.
+- Recovery is a boot mode: Settings > General > Recovery shuts the desktop down, restarts and plays the boot animation, then opens Recovery. Emergency mode: hold Alt for 3 seconds while booting to pause it and boot normally or into Recovery, open the launcher’s kernel repair tools, see the boot log, start over or power off. It works even when the kernel cannot be reached.
+- Recovery redesigned in the hyadeOS style (still on black): restart, safe mode and each module’s switch (with the module problem notice), the real system file check, and wipe data. The fake Downgrade and diagnostics are gone.
+- ACode: a Module template (module.json, script, style) whose Run tests the module in a sandbox: a stand-in desktop with the real Chamomile and Miscellaneous bugfixes, and a panel with each module's state, its log and its errors.
+- Liquid-glass app icons, forced on every app like HyperOS: each icon sits in the same squircle tile with a thin glass rim in the icon's own colour that catches the light at its corners. Third-party icons of any shape (transparent logos, square pictures, emoji) are fitted to the tile on a frosted glass plate. Shown in the dock, Start menu, desktop, tablet mode, task view, the Store and Settings > Apps (`desktop/assets/glass-icons.css`).
+- Pictures is now a library of your Pictures folder: photos by month (dated by when they were taken), Memories ("On this day" in earlier years, trips, busy days), Favourites, Albums (your subfolders), slideshows, photo info, Import and Move to Trash.
+- Pictures and Video Player are now one app: Pictures shows the videos in your Pictures and Videos folders next to your photos (a Videos section, hover previews, slideshows that let a video play to the end). Videos opened from Files play in Pictures.
+- Edit photos in Pictures: crop (free, original, square, 4:3, 16:9, 4:5), rotate, flip, brightness, contrast and saturation. Save over the original or as a copy; the edit keeps its place in the library.
+- Favourites in Pictures are kept in your home by the server, so they follow your account to every browser (and the Photos widget). Favourites saved in a browser before are moved over automatically.
+- New Photos widget: your memories, or your favourites and recent photos, cross-fading on the desktop; tap to open them in Pictures. It updates as soon as Pictures imports or deletes something.
+- Photos without a camera date are dated from their phone file name when it has one (IMG-20261128-WA0035.jpg, IMG_20250714_183005.jpg, Screenshot_…), so pictures sent over WhatsApp sort by the day they were taken.
+- Fixed: "Download failed: EPERM, Permission denied" in Updater. Update downloads and Store apps are git clones with read-only files, which some Node versions on Windows refuse to delete; hyadeOS now clears the read-only flag and retries. Removing or reinstalling a Store app had the same problem.
+- Fixed: "Could not check apps" with ENOENT for sota-installed.json on installs that never had it. The apps are now taken to be the ones that came with the system.
+- Smaller things: the About light pauses when it can't be seen, the Store notices Developer Options changes when you return to it, and every config save goes through one place.
+
 ### Development Branch — September 2026
 
 And we are back! This is all of what we did in this amazing month. hyadeOS really has changed, a lot. You had a taste of the old Tiles desktop, but we completely reimagined how hyadeOS should have looked, and here's the result. 
@@ -572,7 +599,7 @@ Progress is emitted progressively:
 The actual update performs:
 
 ```bash
-git remote set-url origin https://github.com/hyadeOS/stable.git
+git remote set-url origin https://github.com/hyadeOSS/stable.git
 git fetch origin main --depth=1
 git reset --hard FETCH_HEAD
 git clean -fd
